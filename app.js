@@ -336,6 +336,8 @@ async function routeInner() {
       return logout(e.message);
     }
   }
+  if (S.fbInit !== S.me.id) { S.fbInit = S.me.id; if (S.me.role === 'admin') refreshFbBadge(true); else { setTimeout(maybeWeeklyFeedback, 3000); clearInterval(S.fbTimer); S.fbTimer = setInterval(maybeWeeklyFeedback, 5 * 60e3); } }
+  else if (S.me.role === 'admin' && Date.now() - (S.fbAt || 0) > 60000) { S.fbAt = Date.now(); refreshFbBadge(); }
   document.body.classList.toggle('no-tb', /^#\/(o|s)\//.test(h));
   if (leaveGuard) { const g = leaveGuard; leaveGuard = null; await g(); }
   if (S.me.must_change && h !== '#/ucet') { location.hash = '#/ucet'; return; }
@@ -450,8 +452,10 @@ function shell(active, inner) {
       ${S.me.role === 'admin' ? nav('#/uzivatele', 'users', '👥', 'Správa uživatelů') : ''}
       ${nav('#/ucet', 'account', '👤', 'Můj účet')}
     </nav>
-    <div class="me"><div class="who"><span class="av lg">${initials(S.me.id)}</span><div><b>${esc(S.me.name)}</b><a href="#/ucet">Účet</a><a href="#" id="logout">Odhlásit</a></div></div>${themeToggle()}${CREDIT}</div>`;
+    <div class="me"><div class="who"><span class="av lg">${initials(S.me.id)}</span><div><b>${esc(S.me.name)}</b><a href="#/ucet">Účet</a><a href="#" id="fbOpen">Nápad</a><a href="#" id="logout">Odhlásit</a></div></div>${themeToggle()}${CREDIT}</div>`;
   $('#logout').onclick = e => { e.preventDefault(); logout(); };
+  $('#fbOpen').onclick = e => { e.preventDefault(); setSide(false); ideaFeedback(); };
+  paintFbBadge();
   $('#side').onclick = e => { if (e.target.closest('a')) setSide(false); };
   // nový <main> bez posluchačů z předchozí obrazovky
   const old = $('#main'); const main = old.cloneNode(false); old.replaceWith(main);
@@ -571,6 +575,8 @@ async function renderMfa() {
       return;
     }
     try { await sb.rpc('hub_log', { p_action: verified.length ? 'mfa_verified' : 'mfa_enrolled', p_detail: {} }); } catch {}
+    // jedna relace na uživatele: po úspěšném ověření se odhlásí všechna ostatní zařízení
+    try { await sb.auth.signOut({ scope: 'others' }); } catch {}
     touchActivity();
     if (!verified.length) toast('Dvoufázové ověření je zapnuté ✓');
     S.me = null; route();
@@ -2427,9 +2433,13 @@ async function renderSettings() {
     const pre = String(data.numberPrefix).replace('{RRRR}', '2026').replace('{RR}', '26');
     if (!/^\d*$/.test(pre)) return toast('Předpona smí obsahovat jen číslice a {RR} — číslo nabídky je variabilní symbol.', true);
     if (pre.length + Number(data.numberDigits) > 10) return toast('Číslo nabídky by mělo víc než 10 číslic (limit variabilního symbolu).', true);
-    try { check(await sb.from('hub_settings').update({ data }).eq('id', 1)); await loadSettings(); toast('Nastavení uloženo ✓'); }
+    try { const sv = check(await sb.from('hub_settings').update({ data }).eq('id', 1).select('id')); if (!sv || !sv.length) throw new Error('Nastavení smí měnit jen správce.'); await loadSettings(); toast('Nastavení uloženo ✓'); }
     catch (err) { toast(err.message, true); }
   };
+  if (S.me.role !== 'admin') { // běžný uživatel nastavení jen vidí
+    $$('#sf input, #sf select, #sf textarea, #sf button').forEach(el => { el.disabled = true; });
+    const ok = $('#sf .btn.primary.lg'); if (ok) ok.parentElement.innerHTML = '<p class="muted small">🔒 Nastavení smí měnit jen správce.</p>';
+  }
 }
 
 // ---------- účet ----------
@@ -2549,7 +2559,7 @@ async function renderAccount() {
 const AUDIT_LOG = { login: 'se přihlásil(a) heslem', mfa_verified: 'ověřil(a) kód 2FA', mfa_enrolled: 'nastavil(a) 2FA', logout: 'se odhlásil(a)', password_changed: 'změnil(a) heslo',
   user_created: 'založil(a) účet', password_reset: 'vygeneroval(a) nové heslo', mfa_reset: 'resetoval(a) 2FA', signed_out_everywhere: 'odhlásil(a) ze všech zařízení', user_blocked: 'zablokoval(a)', user_unblocked: 'povolil(a)',
   access_changed: 'změnil(a) přístupy / roli', shoptet_stock_in: 'naskladnil(a) do Shoptetu', shoptet_order_create: 'založil(a) objednávku ve Shoptetu' };
-const UA = { tab: ls.get('vh_ua_tab') === 'activity' ? 'activity' : 'users', lim: 150, f: { user: '', app: '', kind: '', days: '7', q: '' } };
+const UA = { tab: ['activity', 'feedback'].includes(ls.get('vh_ua_tab')) ? ls.get('vh_ua_tab') : 'users', lim: 150, f: { user: '', app: '', kind: '', days: '7', q: '' } };
 const UA_APP = { ...Object.fromEntries(APPS.map(a => [a.k, a.n])), nastaveni: 'Nastavení', uzivatele: 'Správa uživatelů' };
 const UA_FIELD = { status: 'stav', note: 'poznámka', items: 'položky', customer: 'zákazník', total: 'cena', net: 'cena bez DPH', terms: 'podmínky', deleted: 'smazání', archived: 'archivace', date: 'datum', valid_until: 'platnost', recipient: 'adresát',
   currency: 'měna', shoptet_order: 'objednávka v Shoptetu', title: 'název', description: 'popis', done: 'splněno', due_date: 'termín', assignees: 'řešitelé', labels: 'štítky', checklist: 'úkoly', list_id: 'přesun', position: 'pořadí',
@@ -2559,11 +2569,113 @@ const uaHref = r => {
   if (!r.ref_id || r.kind === 'delete') return '';
   return ({ 'Nabídka': '#/o/' + r.ref_id, 'Příjemka': '#/s/' + r.ref_id, 'Kontejner': '#/k/' + r.ref_id, 'Svoz': '#/svoz/' + r.ref_id, 'Inventura': '#/inventura/' + r.ref_id, 'Objednávka zákazníka': '#/oj/' + encodeURIComponent(r.ref_id), 'Rozvoz': '#/rozvozy' })[r.entity] || '';
 };
+// ---------- zpětná vazba (týdně v pátek + kdykoli „Nápad“) ----------
+const FB_FACE = ['😕', '🙁', '😐', '🙂', '🤩'];
+const mondayOf = (d = new Date()) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7)); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+async function feedbackDialog({ weekly = true } = {}) {
+  let rating = 0;
+  const body = `<p class="fb-lead">${weekly ? 'Filip na Vinylor Hubu pořád pracuje a vymýšlí další vychytávky. Tvoje odpověď mu pomůže vybrat, co přijde dál — stačí pár slov.' : 'Napadlo tě, co by ti s prací pomohlo? Napiš to Filipovi, rád si to přečte.'}</p>
+    ${weekly ? `<label>Jak ti tento týden šla práce s Hubem?</label><div class="fb-faces" role="group">${FB_FACE.map((f, i) => `<button type="button" data-r="${i + 1}" aria-label="${i + 1} z 5">${f}</button>`).join('')}</div>
+    <label for="fbH">V čem ti Hub tento týden pomohl s prací?</label><textarea id="fbH" rows="3" maxlength="3000" placeholder="např. rychlejší zadání nabídky, přehled kontejnerů…"></textarea>` : ''}
+    <label for="fbW">${weekly ? 'Co by ti pomohlo s tvou prací? Co ti chybí nebo tě zdržuje?' : 'Tvůj nápad nebo připomínka'}</label><textarea id="fbW" rows="3" maxlength="3000" placeholder="${weekly ? 'např. chybí mi hledání podle EAN, zdržuje mě…' : 'Napiš cokoli…'}"></textarea>`;
+  const p = modal({ title: weekly ? '💬 Jak se ti tento týden pracovalo?' : '💡 Nápad pro Filipa', body,
+    actions: [...(weekly ? [{ label: 'Přeskočit týden', value: 'skip' }, { label: 'Teď ne', value: 'later' }] : [{ label: 'Zrušit', value: null }]),
+      { label: 'Odeslat', cls: 'primary', value: bd => ({ rating, helped: ($('#fbH', bd) || {}).value?.trim() || '', wish: $('#fbW', bd).value.trim() }) }] });
+  setTimeout(() => $$('.fb-faces button').forEach(b => {
+    b.onkeydown = e => { if (e.key === 'Enter') e.stopPropagation(); };
+    b.onclick = () => { rating = Number(b.dataset.r); $$('.fb-faces button').forEach(x => x.classList.toggle('on', x === b)); };
+  }), 0);
+  return p;
+}
+async function sendFeedback(kind, v) {
+  const { error } = await sb.from('hub_feedback').insert({ kind, rating: v.rating || null, helped: v.helped || '', wish: v.wish || '', skipped: !!v.skipped });
+  if (error && error.code !== '23505') throw error;
+}
+async function maybeWeeklyFeedback() {
+  try {
+    if (!S.me || S.me.role === 'admin' || $('.modal')) return;
+    // správce může okénko vyvolat ručně (hub_settings.data.fbForceAt) — pak se ukáže i mimo pátek
+    let forceAt = 0;
+    try { const { data } = await sb.from('hub_settings').select('f:data->>fbForceAt').eq('id', 1).single(); forceAt = Number(data?.f || 0); } catch {}
+    const forced = forceAt > Number(ls.get('vh_fb_forced') || 0);
+    if (!forced) {
+      if (![5, 6, 0].includes(new Date().getDay())) return; // pátek (a o víkendu, když ještě neodpověděl)
+      if (Number(ls.get('vh_fb_snooze') || 0) > Date.now()) return;
+    }
+    const { data, error } = await sb.from('hub_feedback').select('id').eq('user_id', S.me.id).eq('kind', 'weekly').eq('week', mondayOf()).limit(1);
+    if (forced) ls.set('vh_fb_forced', String(forceAt));
+    if (error || (data && data.length)) return;
+    const v = await feedbackDialog({ weekly: true });
+    if (v === null || v === 'later') { ls.set('vh_fb_snooze', String(Date.now() + 3 * 3600e3)); return; }
+    if (v === 'skip') { await sendFeedback('weekly', { skipped: true }); toast('Dobře, tento týden přeskočeno.'); return; }
+    if (!v.rating && !v.helped && !v.wish) { ls.set('vh_fb_snooze', String(Date.now() + 10 * 60e3)); toast('Vyber smajlíka nebo napiš pár slov — ať to Filipovi k něčemu je.', true); return; }
+    await sendFeedback('weekly', v); toast('Díky! Filip si to přečte 💚');
+  } catch (e) { /* zpětná vazba nesmí rušit práci */ }
+}
+async function ideaFeedback() {
+  const v = await feedbackDialog({ weekly: false });
+  if (!v) return;
+  if (!v.wish) return toast('Napiš aspoň pár slov.', true);
+  try { await sendFeedback('idea', v); toast('Díky! Nápad je odeslaný Filipovi 💚'); } catch (e) { toast(e.message, true); }
+}
+function paintFbBadge() {
+  $$('.nbadge').forEach(x => x.remove());
+  if (!S.fbN) return;
+  const a = $('#side a[href="#/uzivatele"]'); if (a) a.insertAdjacentHTML('beforeend', `<em class="nbadge" title="Nová zpětná vazba">${S.fbN}</em>`);
+}
+async function refreshFbBadge(first) {
+  try {
+    if (!S.me || S.me.role !== 'admin') return;
+    const { count, error } = await sb.from('hub_feedback').select('id', { count: 'exact', head: true }).is('read_at', null);
+    if (error) return;
+    S.fbN = count || 0; paintFbBadge();
+    if (first && S.fbN) toast(`💬 Máš ${S.fbN} ${S.fbN === 1 ? 'novou zpětnou vazbu' : S.fbN < 5 ? 'nové zpětné vazby' : 'nových zpětných vazeb'}`, { action: { label: 'Otevřít', fn: () => { UA.tab = 'feedback'; ls.set('vh_ua_tab', 'feedback'); location.hash = '#/uzivatele'; } } });
+  } catch {}
+}
+const FB = { f: 'all' };
+async function uaFeedback() {
+  const box = $('#uaBody'); if (!box) return;
+  box.innerHTML = '<div class="panel panel-b"><div class="sk" style="height:200px"></div></div>';
+  let rows = [];
+  try { await loadUsers(); rows = check(await sb.from('hub_feedback').select('*').order('created_at', { ascending: false }).limit(300)); }
+  catch (e) { box.innerHTML = `<div class="panel panel-b err">${esc(e.message)}</div>`; return; }
+  const unread = new Set(rows.filter(r => !r.read_at).map(r => r.id));
+  const wk = mondayOf();
+  const team = S.users.filter(u => u.active !== false && u.role !== 'admin');
+  const done = new Set(rows.filter(r => r.kind === 'weekly' && r.week === wk).map(r => r.user_id));
+  const waiting = team.filter(u => !done.has(u.id));
+  const shown = rows.filter(r => FB.f === 'all' ? true : FB.f === 'new' ? unread.has(r.id) : FB.f === 'idea' ? r.kind === 'idea' : r.kind === 'weekly');
+  const card = r => `<article class="panel panel-b fb-card ${unread.has(r.id) ? 'new' : ''}"><div class="fb-h"><span class="av">${esc(initialsOfName(r.author_name))}</span><div class="grow"><b>${esc(r.author_name || 'Neznámý')}</b>${unread.has(r.id) ? ' <span class="tag blue">nové</span>' : ''}<div class="small muted">${r.kind === 'idea' ? '💡 Nápad' : '📅 Týden od ' + czDate(r.week)} · ${czDateTime(r.created_at)}</div></div>${r.rating ? `<span class="fb-rate" title="${r.rating} z 5">${FB_FACE[r.rating - 1]}</span>` : ''}<button class="btn sm ghost" data-del="${r.id}" title="Smazat">✕</button></div>
+    ${r.skipped ? '<p class="muted small">Tento týden přeskočil(a).</p>' : ''}
+    ${r.helped ? `<div class="fb-q">V čem pomohl Hub</div><p class="fb-a">${esc(r.helped)}</p>` : ''}
+    ${r.wish ? `<div class="fb-q">${r.kind === 'idea' ? 'Nápad' : 'Co by pomohlo'}</div><p class="fb-a">${esc(r.wish)}</p>` : ''}</article>`;
+  box.innerHTML = `<div class="panel panel-b fb-sum"><div><b>Tento týden odpovědělo ${done.size} z ${team.length}</b><div class="small muted">${waiting.length ? 'Zatím neodpověděli: ' + esc(waiting.map(u => u.name).join(', ')) : 'Všichni už odpověděli 🎉'}</div></div><span class="grow"></span><button class="btn sm" id="fbPreview" title="Ukáže okénko jen tobě, nic se neuloží">👁 Náhled okénka</button><button class="btn sm" id="fbForce" title="Okénko se ukáže všem, kdo tento týden ještě neodpověděli">🔔 Vyvolat uživatelům</button><button class="btn sm" id="fbCopy">📋 Zkopírovat vše</button></div>
+    <div class="chips" id="fbChips" style="margin:10px 0">${[['all', 'Vše'], ['new', 'Nové (' + unread.size + ')'], ['weekly', 'Týdenní'], ['idea', 'Nápady']].map(([k, l]) => `<button class="chip ${FB.f === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
+    <div class="stack">${shown.map(card).join('') || '<div class="panel empty-big"><div class="ill">💬</div><h3>Zatím nic</h3><p>Uživatelům se okénko ukáže v pátek. Nápad ti mohou poslat kdykoli přes „Nápad“ v levém menu.</p></div>'}</div>`;
+  $$('#fbChips .chip').forEach(b => b.onclick = () => { FB.f = b.dataset.f; uaFeedback(); });
+  $$('[data-del]', box).forEach(b => b.onclick = async () => { if (!(await confirmBox('Smazat zpětnou vazbu?', 'Záznam se smaže natrvalo.', { ok: 'Smazat', danger: true }))) return; try { check(await sb.from('hub_feedback').delete().eq('id', b.dataset.del)); uaFeedback(); } catch (e) { toast(e.message, true); } });
+  $('#fbPreview').onclick = async () => { const v = await feedbackDialog({ weekly: true }); if (v && typeof v === 'object') toast('Náhled — nic se neuložilo.'); };
+  $('#fbForce').onclick = async () => {
+    if (!(await confirmBox('Vyvolat okénko uživatelům?', 'Okénko „Jak se ti tento týden pracovalo?“ se ukáže všem uživatelům, kteří tento týden ještě neodpověděli — do pár minut, jakmile mají Hub otevřený. Kdo už odpověděl, nic neuvidí.', { ok: 'Vyvolat' }))) return;
+    try {
+      const fresh = (await loadSettings()).data;
+      const sv = check(await sb.from('hub_settings').update({ data: { ...fresh, fbForceAt: Date.now() } }).eq('id', 1).select('id'));
+      if (!sv || !sv.length) throw new Error('Nepovedlo se uložit.');
+      toast('Okénko se uživatelům ukáže do pár minut ✓');
+    } catch (e) { toast(e.message, true); }
+  };
+  $('#fbCopy').onclick = async () => {
+    const txt = rows.map(r => `${r.author_name} — ${r.kind === 'idea' ? 'nápad' : 'týden od ' + czDate(r.week)} (${czDateTime(r.created_at)})${r.rating ? ' [' + r.rating + '/5]' : ''}\n${r.helped ? 'Pomohlo: ' + r.helped + '\n' : ''}${r.wish ? 'Chybí/nápad: ' + r.wish + '\n' : ''}${r.skipped ? '(přeskočeno)\n' : ''}`).join('\n');
+    try { await navigator.clipboard.writeText(txt); toast('Zkopírováno ✓'); } catch { toast('Kopírování se nepovedlo.', true); }
+  };
+  if (unread.size) { try { await sb.from('hub_feedback').update({ read_at: new Date().toISOString() }).in('id', [...unread]); S.fbN = 0; paintFbBadge(); } catch {} }
+}
+const initialsOfName = n => String(n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(x => x[0]).join('').toUpperCase();
 async function renderUsers() {
   shell('users', `${pgHead('users', 'Správa uživatelů', 'Účty, přístupy do jednotlivých částí Hubu a přehled toho, co kdo v systému dělá.')}
-  <div class="seg ua-tabs" id="uaTabs"><button data-t="users">👥 Uživatelé a přístupy</button><button data-t="activity">🕵️ Aktivita</button></div>
+  <div class="seg ua-tabs" id="uaTabs"><button data-t="users">👥 Uživatelé a přístupy</button><button data-t="activity">🕵️ Aktivita</button><button data-t="feedback">💬 Zpětná vazba</button></div>
   <div id="uaBody"><div class="panel panel-b"><div class="sk" style="height:200px"></div></div></div>`);
-  const setTab = t => { UA.tab = t; ls.set('vh_ua_tab', t); $$('#uaTabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t)); t === 'users' ? uaUsers() : uaActivity(); };
+  const setTab = t => { UA.tab = t; ls.set('vh_ua_tab', t); $$('#uaTabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t)); t === 'users' ? uaUsers() : t === 'feedback' ? uaFeedback() : uaActivity(); };
   $$('#uaTabs button').forEach(b => b.onclick = () => setTab(b.dataset.t));
   setTab(UA.tab);
 }
@@ -4885,10 +4997,12 @@ async function renderContainer(id) {
     const c = cur(); const its = itemsOf();
     return `${hero()}
     <div class="panel panel-b ct-sec"><div class="small" style="margin-bottom:12px">✏️ <b>Režim úprav</b> — změny se ukládají hned. Stav změníš kliknutím na krok nahoře.</div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px">
-      ${fld('number', 'Číslo kontejneru', 'např. MSCU1234567')}${fld('bl', 'B/L (konosament)')}${fld('booking', 'Booking')}${fld('supplier', 'Dodavatel')}${fld('carrier', 'Přepravce / spedice (jen popisek)', 'např. Kuehne+Nagel')}<div><label>Rejdař pro sledování</label><select data-k="scac">${ctCarrierOpts(c.scac || '')}</select></div>
-      ${fld('vessel', 'Loď')}${fld('imo', 'IMO lodi', '7 číslic')}${fld('pol', 'Přístav nalodění')}${fld('pod', 'Přístav vyloďení', 'např. Hamburk')}
-      ${fld('etd', 'Odplutí (ETD)', '', 'date')}${fld('eta', 'Příjezd (ETA)', '', 'date')}${fld('ata', 'Skutečný příjezd', '', 'date')}${fld('delivered_at', 'Doručeno k nám', '', 'date')}</div>
+      <div class="fgroup"><div class="fg-t">Identifikace</div><div class="fg-grid">
+      ${fld('number', 'Číslo kontejneru', 'např. MSCU1234567')}${fld('bl', 'B/L (konosament)')}${fld('booking', 'Booking')}${fld('supplier', 'Dodavatel')}<div><label>Rejdař pro sledování</label><select data-k="scac">${ctCarrierOpts(c.scac || '')}</select></div>${fld('carrier', 'Přepravce / spedice (jen popisek)', 'např. Kuehne+Nagel')}</div></div>
+      <div class="fgroup"><div class="fg-t">Plavba</div><div class="fg-grid">
+      ${fld('vessel', 'Loď')}${fld('imo', 'IMO lodi', '7 číslic')}${fld('pol', 'Přístav nalodění')}${fld('pod', 'Přístav vyloďení', 'např. Hamburk')}</div></div>
+      <div class="fgroup"><div class="fg-t">Termíny</div><div class="fg-grid">
+      ${fld('etd', 'Odplutí (ETD)', '', 'date')}${fld('eta', 'Příjezd (ETA)', '', 'date')}${fld('ata', 'Skutečný příjezd', '', 'date')}${fld('delivered_at', 'Doručeno k nám', '', 'date')}</div></div>
       <label style="margin-top:12px">Poznámka</label><input data-k="note" value="${esc(c.note)}"><div style="margin-top:10px">${trackLinks(c)}</div></div>
     <div class="panel ct-sec"><div class="panel-h">Obsah kontejneru</div><div style="overflow-x:auto"><table class="list"><thead><tr><th>Kód</th><th>Produkt</th><th class="r" style="width:120px">Množství</th><th style="width:80px">Jednotka</th><th></th></tr></thead><tbody>
       ${its.map(i => `<tr data-i="${i.id}"><td class="nowrap">${i.custom && !lockedItem(i) ? `<input data-f="code" value="${esc(i.code)}" placeholder="kód" style="width:110px">` : `<b>${esc(i.code) || '—'}</b>`}</td>

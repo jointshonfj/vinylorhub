@@ -1,10 +1,11 @@
 // Vinylor Hub — verze aplikace. Při KAŽDÉM vydání: zvýšit číslo, přidat záznam do CHANGELOG
 // a stejné číslo dát do ?v=… v index.html (kvůli mezipaměti prohlížeče).
 // Číslování: 0.x = beta (před ostrým provozem s Shoptetem). Až bude vše napojené a ověřené, vyjde 1.0.0.
-export const APP_VERSION = '0.39.0';
+export const APP_VERSION = '0.40.0';
 export const APP_CHANNEL = 'beta';       // 'beta' | 'rc' | '' (ostrá verze)
-export const APP_BUILD = '2026-11-25';
+export const APP_BUILD = '2026-12-11';
 export const CHANGELOG = [
+  { v: '0.40.0', d: '2026-12-11', t: ['Nový vzhled „Liquid Glass“: průhledné skleněné destičky, plovoucí menu a spodní lišta, plynulé animace a písmo Geist Sans (světlý i tmavý režim)', 'Přehlednější ovládání: krátké výběry jsou přepínací lišty, Nastavení je rozdělené do záložek, formulář kontejneru do skupin, správa uživatelů ve dvou sloupcích', 'Kompaktnější stránky (méně posouvání) a opravy zobrazení na telefonu', 'Zpětná vazba: v pátek (a o víkendu, dokud neodpoví) vyskočí uživatelům okénko „Jak se ti tento týden pracovalo?“; kdykoli jde poslat „Nápad“ z levého menu. Správce je vidí v Správa uživatelů → Zpětná vazba (s červeným počítadlem nových) a může okénko vyvolat uživatelům ručně nebo si ho jen zobrazit jako náhled', 'Zabezpečení: jedna relace na uživatele — přihlášení na novém zařízení odhlásí všechna ostatní', 'Zabezpečení: Nastavení smí měnit jen správce; nepřihlášení nemají k databázi žádný přístup', 'Pohyby vidí všichni přihlášení uživatelé'] },
   { v: '0.39.0', d: '2026-11-25', t: ['Kontejnery: u položek je fotka z e-shopu (u variant fotka dané barvy, kliknutím se zvětší) a odkaz „Otevřít na e-shopu“ — v náhledu, úpravách i při příjmu'] },
   { v: '0.38.0', d: '2026-11-25', t: ['Kontejnery: stačí číslo kontejneru — když ho vybraný rejdař nezná, Hub sám zkouší další', 'Kontejnery: čekající sledování se kontroluje samo každých 10 minut (dřív až za 3 hodiny)', 'Kontejnery: rejdař se vybírá ze seznamu podle jména; pole Přepravce je jen popisek', 'Oprava: do pole B/L se už nezapisuje číslo kontejneru'] },
   { v: '0.37.1', d: '2026-11-25', t: ['Kontejnery, oprava: po neúspěšném sledování se Hub už nezasekne na starém požadavku — „Zkusit znovu“ i změna rejdaře založí nový', 'Kontejnery: sledovat jde nově i podle hlavního B/L nebo čísla bookingu („Změnit zadání“), s vysvětlením, proč se nic nenašlo'] },
