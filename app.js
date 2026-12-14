@@ -584,7 +584,7 @@ async function renderMfa() {
 }
 
 // ---------- Přehled: domovská obrazovka ----------
-const ojGoHash = (tab, f = {}) => { OJ.tab = tab; ls.set('vh_oj_tab', tab); Object.assign(OJ, { q: '', card: '', ...f }); location.hash = '#/objednavky'; };
+const ojGoHash = f => { ORD.filter = f; ls.set('vh_ord_filter', f); OJ.tab = ''; OJ.q = ''; OJ.sup = ''; location.hash = '#/objednavky'; };
 function offerDonut(list, R = 42) {
   const n = st => list.filter(o => o.status === st).length;
   const parts = [['Překlopené', n('confirmed'), 'var(--s-confirmed)'], ['Rozjednané', n('sent') + n('postponed'), 'var(--s-sent)'], ['Zamítnuté', n('rejected'), 'var(--s-draft)']];
@@ -615,29 +615,22 @@ async function renderHome() {
   const base = S.offers.filter(o => !o.archived);
   const open = base.filter(o => o.status === 'sent' || o.status === 'postponed');
   const lateO = open.filter(o => (o.status === 'sent' && daysSince(o.statusAt) >= 5) || (o.status === 'postponed' && daysSince(o.statusAt) >= 7));
-  let infos = [], toOrder = [], waiting = [], onWay = [], toStock = [], unpaid = [], overdue = [];
+  let states = [], toOrder = [], waiting = [], onWay = [], toStock = [];
   if (okOj) {
-    infos = OJ.orders.map(o => ojInfo(o)); const act = infos.filter(i => ojBucket(i) === 'active');
-    toOrder = act.filter(i => i.stage === 'order'); waiting = OJ.aufs.filter(a => a.status === 'sent');
-    const sact = a => (ojSup(a.supplier_id) || {}).active !== false;
-    onWay = OJ.aufs.filter(a => a.status === 'confirmed' && !a.delivered_at && sact(a));
-    toStock = ojStockQueue();
-    unpaid = OJ.aufs.filter(a => a.status !== 'draft' && !a.paid_at && sact(a)); overdue = unpaid.filter(a => a.due_at && a.due_at < ymd(new Date()));
+    states = ordStates(); const at = k => states.filter(x => x.stage === k);
+    toOrder = at('order'); waiting = at('sent'); onWay = at('transit'); toStock = at('delivered');
   }
-  const sumTxt = list => { const m = {}; list.forEach(a => { if (a.amount_eur != null) m[a.currency || 'EUR'] = (m[a.currency || 'EUR'] || 0) + Number(a.amount_eur); }); return Object.entries(m).map(([c, n]) => n.toLocaleString('cs-CZ', { maximumFractionDigits: 2 }) + ' ' + ({ USD: '$', CZK: 'Kč' }[c] || '€')).join(' + '); };
-  const bySup = list => { const m = {}; list.forEach(a => { const n = (ojSup(a.supplier_id) || {}).name || '?'; m[n] = (m[n] || 0) + 1; }); return Object.entries(m).map(([k, v]) => `${esc(k)} (${v})`).join(' · '); };
   const word = (n, a, b, c) => n === 1 ? a : n < 5 ? b : c;
   const KI = { doc: NAV_SVG.offers, truck: NAV_SVG.orders, ship: NAV_SVG.ct, box: NAV_SVG.stock };
   const kpi = !hasApp('nabidky') ? [] : [['doc', 'var(--s-sent)', 'Rozjednané nabídky', open.length, lateO.length ? `<span class="kpi-pill warn">ozvat se: ${lateO.length}</span>` : '', () => { location.hash = '#/nabidky'; }]];
-  if (okOj) kpi.push(['truck', 'var(--s-sent)', 'K objednání', toOrder.length, '', () => ojGoHash('potreba', { card: 'order', view: 'list' })], ['ship', 'var(--brand)', 'Na cestě', onWay.length, '', () => ojGoHash('aufy', { af: 'confirmed' })], ['box', 'var(--s-confirmed)', 'K naskladnění', toStock.length, '', () => ojGoHash('naskladneni')]);
+  if (okOj) kpi.push(['truck', 'var(--s-sent)', 'K objednání', toOrder.length, '', () => ojGoHash('order')], ['ship', 'var(--brand)', 'Na cestě', onWay.length, '', () => ojGoHash('transit')], ['box', 'var(--s-confirmed)', 'K naskladnění', toStock.length, '', () => ojGoHash('delivered')]);
   OJ._hk = kpi;
   const todo = [];
   if (okOj) {
-    if (waiting.length) todo.push(['truck', 'var(--s-sent)', `${waiting.length} ${word(waiting.length, 'objednávka čeká', 'objednávky čekají', 'objednávek čeká')} na potvrzení`, bySup(waiting), 'Zkontrolovat', () => ojGoHash('aufy', { af: 'sent' }), 1]);
-    if (overdue.length) todo.push(['warn', 'var(--s-rejected)', `${overdue.length} ${word(overdue.length, 'platba po splatnosti', 'platby po splatnosti', 'plateb po splatnosti')}`, `Celkem ${sumTxt(overdue)} · ${bySup(overdue)}`, 'Zobrazit platby', () => ojGoHash('aufy', { af: 'unpaid' }), 0]);
-    else if (unpaid.length) todo.push(['card', 'var(--s-postponed)', `${unpaid.length} ${word(unpaid.length, 'objednávka', 'objednávky', 'objednávek')} k zaplacení`, `Celkem ${sumTxt(unpaid) || 'bez částky'}`, 'Zobrazit', () => ojGoHash('aufy', { af: 'unpaid' }), 1]);
-    if (toStock.length) todo.push(['box', 'var(--s-confirmed)', `${toStock.length} ${word(toStock.length, 'doručený balík', 'doručené balíky', 'doručených balíků')} k naskladnění`, 'Dorazilo na sklad — zkontroluj a naskladni', 'Naskladnit', () => ojGoHash('naskladneni'), 1]);
-    if (toOrder.length) todo.push(['cart', 'var(--s-postponed)', `${toOrder.length} ${word(toOrder.length, 'objednávka', 'objednávky', 'objednávek')} k objednání u dodavatele`, `${toOrder.reduce((x, i) => x + i.todo.length, 0)} položek bez objednávky`, 'Objednat', () => ojGoHash('potreba', { card: 'order', view: 'list' }), 1]);
+    const obj = n => `${n} ${word(n, 'objednávka', 'objednávky', 'objednávek')}`;
+    if (toOrder.length) todo.push(['cart', 'var(--s-postponed)', `${obj(toOrder.length)} k objednání u dodavatele`, `${toOrder.reduce((x, i) => x + i.todo.length, 0)} položek`, 'Objednat', () => ojGoHash('order')]);
+    if (waiting.length) todo.push(['truck', 'var(--s-sent)', `${obj(waiting.length)} bez potvrzení od dodavatele`, 'Doplň ref. číslo a nákupní ceny', 'Zkontrolovat', () => ojGoHash('sent')]);
+    if (toStock.length) todo.push(['box', 'var(--s-confirmed)', `${obj(toStock.length)} k naskladnění`, 'Dorazilo na sklad — zkontroluj a naskladni', 'Naskladnit', () => ojGoHash('delivered')]);
   }
   if (lateO.length) todo.push(['doc', 'var(--s-sent)', `${lateO.length} ${word(lateO.length, 'nabídka', 'nabídky', 'nabídek')} — ozvat se zákazníkovi`, lateO.slice(0, 2).map(o => `${esc(custLabel(o.customer))} · ${daysSince(o.statusAt)} d`).join(' · '), 'Otevřít', () => { S.view = 'over'; location.hash = '#/nabidky'; }, 1]);
   OJ._ht = todo;
@@ -655,14 +648,12 @@ async function renderHome() {
       <div id="hCt" class="dash-b"><div class="sk" style="height:110px"></div></div></section>` : ''}
   </div>
   ${hasApp('zasoby') ? `<section class="panel dash" style="margin-top:16px"><div class="dash-h">${svgIco('zs')}<b>Zásoby ke sledování</b><span class="grow"></span><a class="dash-lnk" href="#/zasoby">Otevřít Zásoby ›</a></div><div id="hZs" class="dash-b"><div class="sk" style="height:70px"></div></div></section>` : ''}
-  ${okOj ? `<section class="panel dash" style="margin-top:16px"><div class="dash-h"><b style="font-size:18px">Objednávky dodavatelů</b><span class="grow"></span><button class="btn sm" id="hBoard">Otevřít nástěnku ›</button><button class="btn primary sm" id="hNew">＋ Nová objednávka</button></div><div class="mini-board">${ojMiniBoard(infos, 2)}</div></section>` : ''}`;
+  ${okOj ? `<section class="panel dash" style="margin-top:16px"><div class="dash-h"><b>Objednávky podle stavu</b><span class="grow"></span><a class="dash-lnk" href="#/objednavky">Otevřít Objednávky ›</a></div>
+    <div class="ord-tabs">${PIPE.slice(0, 6).map(([k, l]) => `<button data-st="${k}"><b>${states.filter(x => x.stage === k).length}</b><span>${l}</span></button>`).join('')}</div></section>` : ''}
+  `;
   $$('.kpi').forEach(b => b.onclick = () => OJ._hk[b.dataset.k][5]());
   $$('.td-row .btn').forEach(b => b.onclick = () => OJ._ht[b.dataset.t][5]());
-  if (okOj) {
-    $('#hBoard').onclick = () => ojGoHash('potreba', { view: 'board' }); $('#hNew').onclick = () => { ojGoHash('prehled'); };
-    $$('.mb-h, .mb-more').forEach(b => b.onclick = () => ojGoHash('potreba', { view: 'board' }));
-    $$('.mb-card').forEach(c => c.onclick = () => { location.hash = orderHref(c.dataset.o); });
-  }
+  $$('.ord-tabs [data-st]').forEach(x => x.onclick = () => ojGoHash(x.dataset.st));
   (async () => {
     try {
       if (!hasApp('kontejnery')) throw 0;
@@ -2330,14 +2321,8 @@ async function renderSettings() {
     </div></section>
 
     <section class="panel"><div class="panel-h">🚚 Objednávky</div><div class="panel-b form">
-      <div class="full hint">Názvy sloupců na nástěnce objednávek (nech prázdné pro výchozí).</div>
-      ${inp('ojLbl_order', 'Sloupec 1', s.ojLbl_order || '', '', 'text', 'placeholder="Potřeba objednat"')}${inp('ojLbl_ordered', 'Sloupec 2', s.ojLbl_ordered || '', '', 'text', 'placeholder="Objednáno"')}${inp('ojLbl_transit', 'Sloupec 3', s.ojLbl_transit || '', '', 'text', 'placeholder="Na cestě"')}${inp('ojLbl_delivered', 'Sloupec 4', s.ojLbl_delivered || '', '', 'text', 'placeholder="Doručeno"')}${inp('ojLbl_issue', 'Sloupec 5', s.ojLbl_issue || '', '', 'text', 'placeholder="Reklamace"')}
-      <div class="full"><label>Sledovaní dodavatelé</label><div class="hint">Do „Potřeba objednat“ se počítá jen zboží od zaškrtnutých dodavatelů (každý má vlastní záložku). Ostatní (Hašpl, Dakota…) se ignoruje.</div><div id="ojSupSet" class="small muted">načítám…</div></div>
-      ${inp('ojDueDays', 'Splatnost objednávky u dodavatele (dní od objednání, 0 = nenastavovat)', s.ojDueDays ?? '', '', 'number', 'min="0" step="1" placeholder="např. 14"')}
-      ${inp('ojDueWarn', 'Upozornit na blížící se splatnost (dní předem)', s.ojDueWarn ?? 3, '', 'number', 'min="0" step="1"')}
-      ${inp('ojWaitStatusName', 'Stav ve Shoptetu po objednání u dodavatele', s.ojWaitStatusName || '', '', 'text', 'placeholder="Čeká na zboží"')}
-      <div class="full"><input type="hidden" name="ojWaitEmail" value="0"><label class="chk" style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="ojWaitEmail" value="1" ${s.ojWaitEmail === '1' ? 'checked' : ''}> Při změně stavu poslat zákazníkovi e-mail (výchozí: neposílat)</label></div>
-      <div class="full"><input type="hidden" name="ojShowUnassigned" value="0"><label class="chk" style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="ojShowUnassigned" value="1" ${s.ojShowUnassigned === '1' ? 'checked' : ''}> Počítat i zboží, které nemá přiřazeného dodavatele</label></div>
+      ${inp('ojStatusName', 'Objednávky brát ze Shoptetu ze stavu', s.ojStatusName || 'Čeká na zboží', 'full', 'text', 'placeholder="Čeká na zboží"')}
+      <div class="full hint">Název musí být přesně stejný jako ve Shoptetu. Dodavatele spravuješ přímo v Objednávkách.</div>
     </div></section>
 
     <section class="panel"><div class="panel-h">📦 Naskladnění</div><div class="panel-b form">
@@ -2411,14 +2396,6 @@ async function renderSettings() {
     } catch (err) { toast(err.message, true); }
     b.disabled = false; b.textContent = '↻ Načíst produkty teď';
   };
-  (async () => {
-    const box = $('#ojSupSet'); if (!box) return;
-    try {
-      const sups = check(await sb.from('oj_suppliers').select('id,name,country,active').order('name'));
-      box.innerHTML = sups.map(x => `<label class="chk" style="display:flex;gap:8px;align-items:center;margin:4px 0"><input type="checkbox" data-sup="${x.id}" ${x.active === false ? '' : 'checked'}> ${ojFlag(x.country)} ${esc(x.name)}</label>`).join('') || 'Zatím žádný dodavatel (přidáš ho v Objednávky → Dodavatelé).';
-      $$('[data-sup]', box).forEach(c => c.onchange = async () => { try { check(await sb.from('oj_suppliers').update({ active: c.checked }).eq('id', c.dataset.sup)); toast(c.checked ? 'Dodavatel se sleduje' : 'Dodavatel se ignoruje'); } catch (er) { toast(er.message, true); c.checked = !c.checked; } });
-    } catch (er) { box.textContent = er.message; }
-  })();
   $('#sf').onsubmit = async e => {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -3383,17 +3360,8 @@ async function renderReceipt(id) {
 // =====================================================================
 const OJ = { comments: [], orders: [], items: [], aufs: [], products: {}, suppliers: [], shipments: [], tab: 'objednavky', filter: 'active', card: '', q: '', syncing: false, sup: '', aq: '', af: '', pf: '' };
 OJ.fillSkip = new Set(); OJ.nsSel = new Set(); OJ.nsEdit = {}; OJ.pay = '';
-OJ.view = ls.get('vh_oj_view') === 'list' ? 'list' : 'board';
-OJ.tab = (v => ({ prehled: 1, potreba: 1, naskladneni: 1, aufy: 1, svozy: 1, produkty: 1, dodavatele: 1 })[v] || /^sup:/.test(v || '') ? v : v === 'objednavky' || v === 'sklad' ? 'potreba' : 'prehled')(ls.get('vh_oj_tab'));
-OJ.kind = '';
 const OJ_SHIP = { transit: ['Na cestě', 'postponed'], arrived: ['Doručeno', 'confirmed'], stocked: ['Naskladněno', 'confirmed'] };
 const OJ_AUF = { draft: ['Koncept', 'draft'], sent: ['Čeká na potvrzení', 'sent'], confirmed: ['Potvrzeno', 'confirmed'] };
-const OJ_STAGE_BASE = {
-  issue: ['Reklamace', 'rejected', 0], order: ['Potřeba objednat', 'postponed', 1], ordered: ['Objednáno', 'sent', 2],
-  transit: ['Na cestě', 'sent', 3], delivered: ['Doručeno', 'confirmed', 4], none: ['Nic k objednání', 'draft', 0],
-};
-// názvy sloupců jde přepsat v Nastavení → Objednávky (klíče ojLbl_order, ojLbl_ordered…)
-const OJ_STAGE = new Proxy(OJ_STAGE_BASE, { get: (t, k) => { const v = t[k]; if (!Array.isArray(v)) return v; const nm = S.settings && S.settings.data && S.settings.data['ojLbl_' + k]; return [nm || v[0], v[1], v[2]]; } });
 const OJ_COUNTRIES = [['CZ', 'Česko'], ['DE', 'Německo'], ['AT', 'Rakousko'], ['PL', 'Polsko'], ['SK', 'Slovensko'], ['IT', 'Itálie'], ['NL', 'Nizozemsko'], ['CN', 'Čína'], ['GB', 'Velká Británie']];
 const fmtQ = n => (Math.round(Number(n) * 1000) / 1000).toLocaleString('cs-CZ');
 const fmtAmt = a => a.amount_eur == null || a.amount_eur === '' ? '—' : Number(a.amount_eur).toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + ({ USD: '$', CZK: 'Kč' }[a.currency] || '€');
@@ -3425,7 +3393,6 @@ const ojSup = id => OJ.suppliers.find(s => s.id === id);
 // počítá se jen zboží od sledovaných dodavatelů (Nastavení → Objednávky); ručně přidané položky vždy
 // řádek se neobjednává, když je tak označený, nebo je produkt „nesledovat“ — výslovné „Objednávat“ a ručně přidané řádky ale přebijí nastavení produktu
 const ojItemSkipped = i => i.decision === 'skip' || (i.decision !== 'order' && !i.manual && !!(OJ.products[i.code] || {}).skip);
-const ojRelevant = i => { if (i.manual) return true; const pr = OJ.products[i.code] || {}; const sp = ojSup(pr.supplier_id); if (sp) return sp.active !== false; return !!(S.settings && S.settings.data && S.settings.data.ojShowUnassigned === '1'); };
 const ojActiveSups = () => OJ.suppliers.filter(x => x.active !== false);
 const ojFlag = cc => cc && /^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(...[...cc].map(c => 127397 + c.charCodeAt(0))) : '🌍';
 const ojSupLabel = s => s ? `${ojFlag(s.country)} ${esc(s.name)}` : '—';
@@ -3467,7 +3434,8 @@ async function ojSync(silent) {
   if (OJ.syncing) return; OJ.syncing = true;
   const b = $('#ojSync'); if (b) { b.disabled = true; b.innerHTML = '<span class="spin"></span> Načítám…'; }
   try {
-    const r = await shoptetCall({ action: 'oj_sync' });
+    const { data: r, error } = await sb.functions.invoke('hub-oj', { body: { action: 'oj_sync' } });
+    if (error) throw new Error((await error.context?.json?.().catch(() => null))?.error || error.message);
     if (!r.ok) throw new Error(r.error || 'Načtení se nepovedlo');
     S.settings.data.ojLastSync = r.at; await loadOj();
     if (!silent) toast(`Načteno ze Shoptetu: ${r.orders} objednávek, ${r.items} položek`);
@@ -3478,365 +3446,381 @@ async function ojSync(silent) {
 }
 
 // ---------- odvozený stav objednávky ----------
-function ojInfo(o, sid) {
-  const items = OJ.items.filter(i => i.order_code === o.code && (!sid || (OJ.products[i.code] || {}).supplier_id === sid));
-  const orderable = items.filter(i => !ojItemSkipped(i) && ojRelevant(i));
-  const todo = orderable.filter(i => !i.auf_id);
-  const aufs = OJ.aufs.filter(a => a.order_code === o.code && (!sid || a.supplier_id === sid));
-  let stage;
-  if (aufs.some(a => a.delivery_status === 'issue' && !a.issue_resolved_at)) stage = 'issue';
-  else if (todo.length) stage = 'order';
-  else if (!aufs.length) stage = 'none';
-  else if (aufs.some(a => !a.delivered_at && a.status !== 'confirmed')) stage = 'ordered';
-  else if (aufs.some(a => !a.delivered_at)) stage = 'transit';
-  else stage = 'delivered';
-  // ruční posun na nástěnce platí, dokud se skutečný stav objednávky nezmění (pak se řídí zase daty)
-  const auto = stage; const manual = false;
-  const sups = [...new Set(orderable.map(i => (OJ.products[i.code] || {}).supplier_id).filter(Boolean))].map(ojSup).filter(Boolean);
-  return { o, items, orderable, todo, aufs, stage, sups, auto, manual, sid };
-}
-const ojBucket = inf => inf.o.archived ? 'archive' : ['delivered', 'none'].includes(inf.stage) ? 'done' : 'active';
+// =====================================================================
+// OBJEDNÁVKY — jedna fronta po vzoru Shoptetu: stavy nahoře, seznam, detail objednávky.
+// 1 Potřeba objednat → 2 Odesláno dodavateli → 3 Potvrzeno (ref. číslo + nákupní ceny) → 4 K vyzvednutí (zaplaceno) → 5 Na cestě (svoz) → 6 Doručeno → Hotovo (naskladněno)
+// =====================================================================
+const PIPE = [
+  ['order', 'Potřeba objednat', 'postponed'], ['sent', 'Odesláno dodavateli', 'sent'], ['confirmed', 'Potvrzeno dodavatelem', 'sent'],
+  ['pickup', 'K vyzvednutí', 'postponed'], ['transit', 'Na cestě', 'sent'], ['delivered', 'Doručeno', 'confirmed'], ['done', 'Hotovo', 'draft'],
+];
+const PIPE_IX = Object.fromEntries(PIPE.map((p, i) => [p[0], i]));
+const ORD = { filter: PIPE_IX[ls.get('vh_ord_filter')] != null || ls.get('vh_ord_filter') === 'all' ? ls.get('vh_ord_filter') : 'order', page: 'list', sel: new Set() };
+const ordPill = k => `<span class="st" data-s="${PIPE[PIPE_IX[k]][2]}">${PIPE[PIPE_IX[k]][1]}</span>`;
+const Kc = n => Math.round(n).toLocaleString('cs-CZ') + ' Kč';
+const ordCur = c => ({ EUR: '€', USD: '$', CZK: 'Kč' })[c] || c;
+const rateOf = cur => cur === 'CZK' ? 1 : Number(cur === 'USD' ? cfg().stockRateUsd || 22 : cfg().stockRate || cfg().eurRate || 25);
+const ordCode = c => encodeURIComponent(c);
+const ordStates = () => OJ.orders.filter(o => !o.archived).map(ordState).filter(s => s.todo.length || s.parts.length || s.skipped.length);
 
+function partStage(a) {
+  if (a.stocked_at || a.stock_skip) return 'done';
+  const sh = a.shipment_id && OJ.shipments.find(s => s.id === a.shipment_id);
+  if (sh && sh.status === 'stocked') return 'done';
+  if (a.delivered_at || (sh && sh.status === 'arrived')) return 'delivered';
+  if (a.shipment_id) return 'transit';
+  if (a.paid_at) return 'pickup';
+  if (a.status === 'confirmed') return 'confirmed';
+  return 'sent';
+}
+// prodej / nákup / marže: počítá se jen z řádků, kde známe obě ceny
+function ordMoney(code) {
+  const items = new Map(OJ.items.filter(i => i.order_code === code).map(i => [i.code, i]));
+  let sale = 0, buy = 0, lines = 0, priced = 0;
+  for (const a of OJ.aufs.filter(x => x.order_code === code)) for (const l of a.lines || []) {
+    lines++;
+    const it = items.get(l.ourCode), price = Number(l.price), rate = a.currency === 'CZK' ? 1 : Number(a.rate) || rateOf(a.currency);
+    if (!(price > 0) || !it || it.sale_unit == null) continue;
+    priced++; buy += price * Number(l.qty) * rate; sale += Number(it.sale_unit) * Number(l.qty) * rateOf(it.sale_cur || 'CZK');
+  }
+  const totalSale = [...items.values()].filter(i => i.sale_unit != null).reduce((s, i) => s + Number(i.sale_unit) * Number(i.qty) * rateOf(i.sale_cur || 'CZK'), 0);
+  return { sale, buy, totalSale, margin: priced ? sale - buy : null, pct: priced && sale ? (sale - buy) / sale * 100 : null, partial: priced < lines };
+}
+const marginHtml = m => m.margin == null ? '<span class="muted">—</span>' : `<b class="${m.margin < 0 ? 'bad' : 'good'}">${Kc(m.margin)}</b> <span class="small muted">${Math.round(m.pct)} %${m.partial ? ' · část' : ''}</span>`;
+
+function ordState(o) {
+  const all = OJ.items.filter(i => i.order_code === o.code);
+  const todo = all.filter(i => !i.auf_id && i.active && !ojItemSkipped(i));
+  const skipped = all.filter(i => !i.auf_id && i.active && ojItemSkipped(i));
+  const parts = OJ.aufs.filter(a => a.order_code === o.code);
+  let stage = 'done';
+  if (todo.length) stage = 'order';
+  else if (parts.length) stage = PIPE[Math.min(...parts.map(a => PIPE_IX[partStage(a)]))][0];
+  return { o, all, todo, skipped, parts, stage };
+}
+// krátká informace do seznamu: co je s objednávkou právě teď
+function ordNote(s) {
+  const out = [];
+  for (const a of s.parts) {
+    const st = partStage(a);
+    if (st === 'confirmed' || st === 'pickup') out.push(a.ready_now ? '✅ hned k vyzvednutí' : a.expected_at ? '📅 k vyzvednutí od ' + czDate(a.expected_at) : '');
+    if (st === 'transit') { const sh = OJ.shipments.find(x => x.id === a.shipment_id); out.push('🚚 ' + (sh?.eta ? 'u nás cca ' + czDate(sh.eta) : 'bez termínu')); }
+    if (st === 'sent') out.push('⏳ čeká na potvrzení');
+  }
+  const cm = OJ.comments.filter(c => c.order_code === s.o.code).length;
+  if (cm) out.push('💬 ' + cm);
+  return [...new Set(out.filter(Boolean))].join(' · ');
+}
+
+// ---------- seznam ----------
 async function renderOj() {
+  const map = { naskladneni: 'delivered', svozy: 'transit', potreba: 'order' };
+  if (OJ.tab === 'dodavatele') ORD.page = 'suppliers'; else { ORD.page = 'list'; if (map[OJ.tab]) ORD.filter = map[OJ.tab]; }
+  if (OJ.q) ORD.filter = 'all';
+  OJ.tab = '';
   shell('orders', `<div class="topbar"><h1>Objednávky</h1></div><div class="panel panel-b"><div class="sk" style="height:220px"></div></div>`);
   try { await Promise.all([loadSettings(), loadOj(), loadProducts()]); } catch (e) { $('#main').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const last = cfg().ojLastSync;
   $('#main').innerHTML = `
-  <div class="pg-head"><span class="pg-ico">${svgIco('orders')}</span><div class="grow"><h1>Objednávky</h1><p>Nákup u dodavatelů, sledování stavu, naskladnění a platby.</p></div><span class="muted small" id="ojLast">${last ? 'Shoptet: ' + ago(last) : 'zatím nenačteno'}</span>
-    <button class="btn" id="ojSync">↻ Načíst ze Shoptetu</button></div>
-  <div class="chips oj-tabs" id="ojTabs" style="margin-bottom:14px"></div><div id="ojHead"></div><div id="ojBody"></div>`;
-  bindStockTabs();
+    <div class="pg-head"><span class="pg-ico">${svgIco('orders')}</span><div class="grow"><h1>Objednávky</h1><p>Ze Shoptetu ze stavu „${esc(cfg().ojStatusName || 'Čeká na zboží')}“ · <span id="ojLast">${last ? 'Shoptet: ' + ago(last) : 'ještě nenačteno'}</span></p></div>
+      <button class="btn ghost sm" id="ordStock">＋ Nákup na sklad</button><button class="btn" id="ordSup">⚙ Dodavatelé</button><button class="btn" id="ojSync">↻ Načíst ze Shoptetu</button></div>
+    <div id="ojBody"></div>`;
   $('#ojSync').onclick = () => ojSync(false);
+  $('#ordSup').onclick = () => { ORD.page = ORD.page === 'suppliers' ? 'list' : 'suppliers'; drawOj(); };
+  $('#ordStock').onclick = () => ojManualOrder();
   drawOj();
   if (!last || Date.now() - new Date(last).getTime() > 15 * 60000) ojSync(true);
 }
-const ojSupInfos = id => OJ.orders.map(o => ojInfo(o, id)).filter(i => i.items.length || i.aufs.length);
+
 function drawOj() {
-  if (OJ.tab === 'objednavky') OJ.tab = 'potreba';
-  if (OJ.tab.startsWith('sup:') && !ojSup(OJ.tab.slice(4))) OJ.tab = 'prehled';
-  const sid = OJ.tab.startsWith('sup:') ? OJ.tab.slice(4) : '';
-  OJ.curSup = sid; OJ.kindEff = OJ.kind;
-  const all = OJ.orders.map(o => ojInfo(o));
-  const infos = sid ? ojSupInfos(sid) : all;
-  const tabs = [['prehled', 'Přehled', 0, ''], ['potreba', 'Nástěnka', 0, ''], ['naskladneni', 'Naskladnění', ojStockQueue().length, ''],
-    ['aufy', 'Potvrzení', OJ.aufs.filter(a => a.status !== 'confirmed').length, 'sep'], ['svozy', 'Svozy', OJ.shipments.filter(x => x.status !== 'stocked').length, ''], ['produkty', 'Produkty', 0, ''], ['dodavatele', 'Dodavatelé', OJ.suppliers.length, '']];
-  $('#ojTabs').innerHTML = tabs.map(([k, l, n, c]) => `<button class="chip ${c} ${OJ.tab === k || (k === 'dodavatele' && sid) ? 'on' : ''}" data-t="${k}">${l}${n ? ` <span class="tag ${k === 'dodavatele' || k === 'aufy' || k === 'svozy' ? 'grey' : ''}">${n}</span>` : ''}</button>`).join('');
-  $$('#ojTabs .chip').forEach(c => c.onclick = () => { OJ.tab = c.dataset.t; OJ.q = ''; ls.set('vh_oj_tab', OJ.tab); drawOj(); });
-  const act = $('#ojTabs .chip.on'); if (act && act.scrollIntoView) { const t = $('#ojTabs'); t.scrollLeft = Math.max(0, act.offsetLeft - 16); }
-  let fn = ({ prehled: drawOjOverview, potreba: drawOjOrders, naskladneni: drawOjStockIn, aufy: drawOjAufs, svozy: drawOjShipments, produkty: drawOjProducts, dodavatele: drawOjSuppliers })[OJ.tab];
-  $('#ojHead').innerHTML = '';
-  if (sid) {
-    const x = ojSup(sid); const sv = OJ.supView || 'orders';
-    const nA = OJ.aufs.filter(a => a.supplier_id === sid).length, nS = OJ.shipments.filter(h => OJ.aufs.some(a => a.shipment_id === h.id && a.supplier_id === sid)).length;
-    $('#ojHead').innerHTML = `<div class="panel panel-b oj-suphead"><div class="grow"><b style="font-size:17px">${ojFlag(x.country)} ${esc(x.name)}</b><div class="muted small">${[x.contact && esc(x.contact), x.email && `<a href="mailto:${esc(x.email)}">${esc(x.email)}</a>`, x.customer_no && 'zák. č. ' + esc(x.customer_no)].filter(Boolean).join(' · ') || 'doplň kontakt v „Upravit“'}</div></div><button class="btn sm" id="supBack">← Všichni dodavatelé</button><button class="btn sm" id="supEdit">Upravit dodavatele</button></div>
-      <div class="chips" id="ojSv" style="margin-bottom:12px">${[['orders', 'Objednávky'], ['aufy', 'Potvrzení', nA], ['svozy', 'Svozy', nS]].map(([k, l, n]) => `<button class="chip ${sv === k ? 'on' : ''}" data-v="${k}">${l}${n ? ` <span class="tag grey">${n}</span>` : ''}</button>`).join('')}</div>`;
-    $('#supEdit').onclick = () => ojEditSupplier(sid); $('#supBack').onclick = () => ojGo('dodavatele');
-    $$('#ojSv .chip').forEach(c => c.onclick = () => { OJ.supView = c.dataset.v; OJ.q = ''; drawOj(); });
-    fn = ({ orders: drawOjOrders, aufy: drawOjAufs, svozy: drawOjShipments })[sv];
+  const body = $('#ojBody'); if (!body) return;
+  const supBtn = $('#ordSup'); if (supBtn) supBtn.textContent = ORD.page === 'suppliers' ? '← Zpět na objednávky' : '⚙ Dodavatelé';
+  if (ORD.page === 'suppliers') return drawOjSuppliers();
+  const states = ordStates();
+  const count = k => states.filter(s => s.stage === k).length;
+  body.innerHTML = `
+    <div class="ord-tabs" role="tablist">${PIPE.map(([k, l]) => `<button role="tab" class="${ORD.filter === k ? 'on' : ''}" data-f="${k}"><b>${count(k)}</b><span>${l}</span></button>`).join('')}<button role="tab" class="${ORD.filter === 'all' ? 'on' : ''}" data-f="all"><b>${states.length}</b><span>Vše</span></button></div>
+    <div class="ord-bar"><div class="search grow"><span class="ic">⌕</span><input id="ordQ" type="search" placeholder="Hledat číslo, zákazníka, produkt, ref. číslo…" value="${esc(OJ.q)}" autocomplete="off"></div>
+      <select id="ordSupF" class="of-who" aria-label="Dodavatel">${supOptions(OJ.sup, 'Všichni dodavatelé')}</select></div>
+    <div id="ordList"></div>`;
+  $$('.ord-tabs button', body).forEach(b => b.onclick = () => { ORD.filter = b.dataset.f; ls.set('vh_ord_filter', ORD.filter); ORD.sel.clear(); drawOj(); });
+  $('#ordQ').oninput = e => { OJ.q = e.target.value; drawList(); };
+  $('#ordSupF').onchange = e => { OJ.sup = e.target.value; drawList(); };
+  const drawList = () => {
+    const q = fold(OJ.q.trim());
+    const list = states.filter(s => (ORD.filter === 'all' || s.stage === ORD.filter)
+      && (!OJ.sup || s.parts.some(a => a.supplier_id === OJ.sup) || s.todo.some(i => (OJ.products[i.code] || {}).supplier_id === OJ.sup))
+      && (!q || fold([s.o.code, s.o.customer, s.o.ref, ...s.all.map(i => i.code + ' ' + i.name), ...s.parts.map(a => a.auf_number)].join(' ')).includes(q)))
+      .sort((a, b) => String(b.o.order_date).localeCompare(String(a.o.order_date)));
+    const canPick = ORD.filter === 'pickup';
+    $('#ordList').innerHTML = `
+      ${canPick && list.length ? `<div class="ord-sel"><label><input type="checkbox" id="ordAll" ${list.every(s => ORD.sel.has(s.o.code)) ? 'checked' : ''}> Vybrat vše</label><span class="grow"></span><button class="btn primary" id="ordShip" ${ORD.sel.size ? '' : 'disabled'}>🚚 Naplánovat svoz (${ORD.sel.size})</button></div>` : ''}
+      <div class="panel ord-table">
+        <div class="ord-row ord-th ${canPick ? 'pick' : ''}">${canPick ? '<span></span>' : ''}<span>Objednávka</span><span>Zákazník</span><span>Zboží</span><span>Dodavatel</span><span class="r">Prodej bez DPH</span><span class="r">Marže</span><span>Stav</span></div>
+        ${list.map(s => {
+          const m = ordMoney(s.o.code);
+          const sups = [...new Set([...s.parts.map(a => a.supplier_id), ...s.todo.map(i => (OJ.products[i.code] || {}).supplier_id)].filter(Boolean))].map(ojSup).filter(Boolean);
+          const first = s.all[0];
+          return `<a class="ord-row ${canPick ? 'pick' : ''}" href="#/oj/${ordCode(s.o.code)}" data-c="${esc(s.o.code)}">
+            ${canPick ? `<span><input type="checkbox" data-sel ${ORD.sel.has(s.o.code) ? 'checked' : ''}></span>` : ''}
+            <span><b>${esc(s.o.code)}</b><small>${czDate(String(s.o.order_date).slice(0, 10)) || ''}</small></span>
+            <span>${s.o.kind === 'stock' ? '<span class="tag blue">na sklad</span>' : esc(s.o.customer) || '—'}</span>
+            <span class="ord-goods">${first ? esc(first.name) : '—'}${s.all.length > 1 ? `<small>+ ${s.all.length - 1} dalších</small>` : ''}</span>
+            <span>${sups.map(ojSupLabel).join(', ') || '<span class="muted">nepřiřazen</span>'}</span>
+            <span class="r" data-l="Prodej">${m.totalSale ? Kc(m.totalSale) : '—'}</span>
+            <span class="r" data-l="Marže">${marginHtml(m)}</span>
+            <span>${ordPill(s.stage)}<small>${esc(ordNote(s))}</small></span></a>`;
+        }).join('') || `<div class="empty-big"><div class="ill">📭</div><h3>V tomto stavu nic není</h3><p>${ORD.filter === 'order' ? 'Objednávky se sem načtou, jakmile je ve Shoptetu přepneš do stavu „' + esc(cfg().ojStatusName || 'Čeká na zboží') + '“.' : 'Zkus jiný stav nahoře.'}</p></div>`}
+      </div>`;
+    $$('#ordList [data-sel]').forEach(c => c.onclick = e => { e.stopPropagation(); const code = c.closest('[data-c]').dataset.c; c.checked ? ORD.sel.add(code) : ORD.sel.delete(code); drawList(); });
+    const all = $('#ordAll'); if (all) all.onchange = () => { list.forEach(s => all.checked ? ORD.sel.add(s.o.code) : ORD.sel.delete(s.o.code)); drawList(); };
+    const ship = $('#ordShip'); if (ship) ship.onclick = () => ordShipDialog(OJ.aufs.filter(a => ORD.sel.has(a.order_code) && partStage(a) === 'pickup'), () => { ORD.sel.clear(); drawOj(); });
+  };
+  drawList();
+}
+
+// svoz: z vybraných zaplacených objednávek u dodavatelů
+async function ordShipDialog(aufs, done) {
+  if (!aufs.length) return toast('Vyber aspoň jednu zaplacenou objednávku.', true);
+  const v = await modal({ title: '🚚 Naplánovat svoz', body: `<p>Do svozu půjde: ${aufs.map(a => `<b>${esc(a.order_code)}</b> (${esc(ojSup(a.supplier_id)?.name || '?')})`).join(', ')}</p>
+      <label>Očekávané doručení k nám na sklad</label><input type="date" data-k="eta"><label>Označení svozu</label><input data-k="ref" value="${esc(nextRef())}"><label>Dopravce / poznámka (nepovinné)</label><input data-k="note" placeholder="např. Raben, naše auto…">`,
+    actions: [{ label: 'Zrušit', value: null }, { label: 'Vytvořit svoz', cls: 'primary', value: bd => Object.fromEntries($$('[data-k]', bd).map(x => [x.dataset.k, x.value.trim()])) }] });
+  if (!v) return;
+  if (!v.eta) return toast('Doplň očekávaný datum doručení.', true);
+  if (!v.ref) return toast('Doplň označení svozu.', true);
+  try {
+    const row = check(await sb.from('oj_shipments').insert({ reference: v.ref, title: v.ref, note: v.note, eta: v.eta, status: 'transit', created_by: S.me.id }).select().single());
+    check(await sb.from('oj_aufs').update({ shipment_id: row.id, updated_at: nowIso() }).in('id', aufs.map(a => a.id)));
+    await loadOj(); check(await sb.from('oj_shipments').update({ lines: ojLinesFor(row.id) }).eq('id', row.id));
+    await loadOj(); toast('Svoz naplánován ✓'); done();
+  } catch (e) { toast(/duplicate|unique/i.test(e.message) ? 'Takové označení svozu už existuje.' : e.message, true); }
+}
+
+// ---------- detail objednávky ----------
+async function renderOjOrder(code) {
+  shell('orders', `<div class="topbar"><h1>Objednávka</h1></div><div class="panel panel-b"><div class="sk" style="height:260px"></div></div>`);
+  try { await Promise.all([loadSettings(), loadOj(), loadProducts()]); } catch (e) { $('#main').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const order = () => OJ.orders.find(o => o.code === code);
+  if (!order()) { $('#main').innerHTML = `<div class="panel empty-big"><div class="ill">🤷</div><h3>Objednávka ${esc(code)} nenalezena</h3><a class="btn primary" href="#/objednavky">Zpět</a></div>`; return; }
+  const main = $('#main');
+  main.innerHTML = `<div class="topbar"><a class="btn" href="#/objednavky">← Objednávky</a><h1 id="oTitle" style="margin:0"></h1><span id="oBadge"></span><span class="grow"></span><button class="btn ghost" id="oArch"></button></div>
+    <div id="oBody"></div>
+    <section class="panel ord-cm"><div class="panel-h">💬 Poznámky</div><div class="panel-b"><div id="oCmList" class="cms"></div>
+      <div class="cm-new"><textarea id="oCmNew" rows="2" placeholder="Napiš poznámku… (⌘/Ctrl + Enter odešle)"></textarea><button class="btn primary" id="oCmPost">Přidat</button></div></div></section>`;
+
+  const reload = async () => { await loadOj(); draw(); };
+  const act = async (fn, msg) => { try { await fn(); await reload(); if (msg) toast(msg); } catch (e) { toast(e.message, true); } };
+  const upd = (id, patch) => sb.from('oj_aufs').update({ ...patch, updated_at: nowIso() }).eq('id', id).then(check);
+
+  function drawComments() {
+    const list = OJ.comments.filter(c => c.order_code === code);
+    $('#oCmList').innerHTML = list.length ? list.map(cm => `<div class="cm ${cm.author === S.me.id ? 'mine' : ''}"><div class="small muted"><b>${esc(S.users.find(u => u.id === cm.author)?.name || '?')}</b> · ${czDateTime(cm.created_at)}${cm.author === S.me.id ? ` · <button class="btn ghost sm" data-cid="${cm.id}">smazat</button>` : ''}</div><div style="white-space:pre-wrap">${esc(cm.text)}</div></div>`).join('') : '<p class="muted small">Zatím žádné poznámky.</p>';
+    $$('#oCmList [data-cid]').forEach(b => b.onclick = async () => { try { check(await sb.from('oj_order_comments').delete().eq('id', b.dataset.cid)); OJ.comments = OJ.comments.filter(x => x.id !== b.dataset.cid); drawComments(); } catch (e) { toast(e.message, true); } });
   }
-  fn(infos);
+  const post = async () => {
+    const ta = $('#oCmNew'), text = ta.value.trim(); if (!text) return;
+    try { OJ.comments.push(check(await sb.from('oj_order_comments').insert({ order_code: code, author: S.me.id, text }).select().single())); ta.value = ''; drawComments(); } catch (e) { toast(e.message, true); }
+  };
+  $('#oCmPost').onclick = post;
+  $('#oCmNew').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) post(); };
+
+  // --- karta: co ještě objednat ---
+  const todoCard = s => !s.todo.length ? '' : `<section class="panel ord-card" id="todoCard"><div class="panel-h">Potřeba objednat <span class="sub">— zaškrtni, co teď objednáváš</span></div>
+    <div class="ord-items">${s.todo.map(i => `<div class="ord-item" data-k="${esc(i.key)}"><input type="checkbox" data-pick checked aria-label="Objednat ${esc(i.name)}">
+      <div class="grow"><b>${esc(i.name)}</b><div class="small muted">${esc(i.code)}${i.sale_unit != null ? ' · prodej ' + Number(i.sale_unit).toLocaleString('cs-CZ', { maximumFractionDigits: 2 }) + ' ' + ordCur(i.sale_cur) + ' / ' + esc(unitCz(i.unit)) : ''}</div></div>
+      <div class="nowrap"><b>${fmtQ(i.qty)}</b> ${esc(unitCz(i.unit))}</div>
+      <select data-sup class="no-seg" aria-label="Dodavatel">${supOptions((OJ.products[i.code] || {}).supplier_id)}</select></div>`).join('')}</div>
+    <div class="ord-acts"><button class="btn primary" id="doSend">📨 Odesláno dodavateli</button><button class="btn" id="doSkip">Neobjednávat (máme skladem)</button></div></section>`;
+
+  const lineRows = (a, mode) => (a.lines || []).map((l, ix) => {
+    const it = OJ.items.find(i => i.order_code === code && i.code === l.ourCode);
+    const name = (it && it.name) || (OJ.products[l.ourCode] || {}).name || l.name;
+    return `<div class="ord-item" data-ix="${ix}">
+      ${mode === 'recv' ? (l.stocked ? '<span class="ok-tick">✓</span>' : `<input type="checkbox" data-got aria-label="Dorazilo ${esc(name)}">`) : ''}
+      <div class="grow"><b>${esc(name)}</b><div class="small muted">${esc(l.ourCode)}${l.code && l.code !== l.ourCode ? ' · u dodavatele ' + esc(l.code) : ''}${l.stocked ? ' · naskladněno' : ''}</div></div>
+      <div class="nowrap">${mode === 'recv' && !l.stocked ? `<input type="number" min="0" step="any" data-qty value="${Number(l.qty)}" class="ord-num">` : `<b>${fmtQ(l.got ?? l.qty)}</b>`} ${esc(unitCz(l.unit))}</div>
+      ${mode === 'price' ? `<div class="ord-price"><input type="number" min="0" step="any" data-price value="${l.price ?? ''}" placeholder="cena/${esc(unitCz(l.unit))}" aria-label="Nákupní cena za jednotku"></div>` : `<div class="nowrap r ord-price">${l.price > 0 ? Number(l.price).toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + ordCur(a.currency) : '<span class="muted">bez ceny</span>'}</div>`}</div>`;
+  }).join('');
+
+  const confirmForm = a => `<div class="ord-form">
+      <div><label>Ref. číslo u dodavatele *</label><input data-ref value="${esc(a.auf_number)}" placeholder="např. AUF-12345"></div>
+      <div><label>Měna</label><select data-cur>${['EUR', 'CZK', 'USD'].map(c => `<option ${c === (a.currency || 'EUR') ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+      <div><label>Dostupnost u dodavatele</label><select data-avail><option value="now" ${a.ready_now ? 'selected' : ''}>Hned k vyzvednutí</option><option value="date" ${!a.ready_now && a.expected_at ? 'selected' : ''}>Od data</option></select></div>
+      <div data-datebox ${a.ready_now || !a.expected_at ? 'hidden' : ''}><label>K vyzvednutí od</label><input type="date" data-date value="${esc(a.expected_at || '')}"></div></div>
+    <div class="ord-items">${lineRows(a, 'price')}</div>
+    <div class="ord-sum" data-sum></div>
+    ${order().manual ? '' : '<label class="ord-chk ord-push"><input type="checkbox" data-push> zapsat dodavatele a ref. číslo i do objednávky ve Shoptetu</label>'}`;
+
+  const partCard = (a, ix) => {
+    const st = partStage(a), sup = ojSup(a.supplier_id), sh = a.shipment_id && OJ.shipments.find(x => x.id === a.shipment_id);
+    const editing = st === 'sent' || ORD.edit === a.id;
+    const info = [a.auf_number && 'ref. ' + a.auf_number, a.ready_now ? 'hned k vyzvednutí' : a.expected_at ? 'od ' + czDate(a.expected_at) : '', sh && sh.reference ? 'svoz ' + sh.reference : ''].filter(Boolean).join(' · ');
+    let content, acts = '';
+    if (editing) {
+      content = confirmForm(a);
+      acts = `<button class="btn primary" data-do="save">✓ Uložit potvrzení</button><button class="btn" data-do="mail">✉ E-mail dodavateli</button>${st === 'sent' ? '<button class="btn ghost" data-do="undo">Vrátit k objednání</button>' : '<button class="btn ghost" data-do="cancel">Zrušit úpravy</button>'}`;
+    } else if (st === 'confirmed') {
+      content = `<div class="ord-items">${lineRows(a, 'view')}</div>`;
+      acts = `<button class="btn primary" data-do="paid">💳 Zaplaceno</button><button class="btn" data-do="edit">✏️ Upravit</button>`;
+    } else if (st === 'pickup') {
+      content = `<div class="ord-items">${lineRows(a, 'view')}</div>`;
+      acts = `<button class="btn primary" data-do="ship">🚚 Naplánovat svoz</button><button class="btn" data-do="edit">✏️ Upravit</button><button class="btn ghost" data-do="unpaid">Zrušit „zaplaceno“</button>`;
+    } else if (st === 'transit') {
+      content = `<div class="ord-form"><div><label>Očekávané doručení k nám</label><input type="date" data-eta value="${esc(sh?.eta || '')}"></div></div><div class="ord-items">${lineRows(a, 'view')}</div>`;
+      acts = `<button class="btn primary" data-do="arrived">📦 Zboží dorazilo</button>${sh ? `<a class="btn" href="#/svoz/${sh.id}">Detail svozu</a>` : ''}`;
+    } else if (st === 'delivered') {
+      content = `<p class="small muted ord-hint">Odškrtni, co přišlo a je zkontrolované, případně uprav množství.</p><div class="ord-items">${lineRows(a, 'recv')}</div>`;
+      acts = `<button class="btn sm" data-do="all">Vybrat vše</button><label class="ord-chk"><input type="checkbox" data-buy checked> zapsat do Shoptetu i nákupní cenu</label><span class="grow"></span><button class="btn ghost sm" data-do="skipstock">Hotovo bez naskladnění</button><button class="btn primary" data-do="stock" disabled>⇪ Naskladnit do Shoptetu</button>`;
+    } else content = `<div class="ord-items">${lineRows(a, 'view')}</div>`;
+    return `<section class="panel ord-card" data-a="${a.id}"><div class="panel-h">${sup ? ojSupLabel(sup) : 'Dodavatel ?'} ${ordPill(st)} <span class="sub">${esc(info)}</span><span class="grow"></span>${st === 'done' || st === 'delivered' ? '' : `<button class="btn ghost sm" data-do="mail">✉</button>`}</div>${content}${acts ? `<div class="ord-acts">${acts}</div>` : ''}</section>`;
+  };
+
+  function draw() {
+    const o = order(); if (!o) return;
+    const s = ordState(o), m = ordMoney(code), cur = PIPE_IX[s.stage];
+    $('#oTitle').textContent = o.code; $('#oBadge').innerHTML = ordPill(s.stage);
+    $('#oArch').textContent = o.archived ? 'Vrátit z archivu' : '📦 Archivovat';
+    $('#oArch').onclick = () => act(async () => check(await sb.from('oj_orders').update({ archived: !o.archived, updated_at: nowIso() }).eq('code', code)));
+    $('#oBody').innerHTML = `
+      <div class="ord-steps">${PIPE.slice(0, 6).map(([, l], i) => `<div class="${i < cur ? 'done' : i === cur ? 'now' : ''}"><i>${i < cur ? '✓' : i + 1}</i><span>${l}</span></div>`).join('')}</div>
+      <div class="panel panel-b ord-sumrow">
+        <div><label>Zákazník</label><b>${o.kind === 'stock' ? 'nákup na sklad' : esc(o.customer) || '—'}</b></div>
+        <div><label>Datum</label><b>${czDate(String(o.order_date).slice(0, 10)) || '—'}</b></div>
+        <div><label>Prodej bez DPH</label><b>${m.totalSale ? Kc(m.totalSale) : '—'}</b></div>
+        <div><label>Nákup</label><b>${m.buy ? Kc(m.buy) : '—'}</b></div>
+        <div><label>Marže${m.partial && m.margin != null ? ' (jen oceněné)' : ''}</label>${marginHtml(m)}</div></div>
+      ${o.manual ? '<div class="ord-card"><button class="btn" id="oAdd">＋ Přidat produkty</button></div>' : ''}
+      ${todoCard(s)}
+      ${s.parts.map(partCard).join('')}
+      ${s.skipped.length ? `<details class="panel panel-b ord-card"><summary>Neobjednává se (${s.skipped.length})</summary>${s.skipped.map(i => `<div class="ord-item" data-k="${esc(i.key)}"><div class="grow">${esc(i.name)} <span class="small muted">${esc(i.code)}</span></div><b>${fmtQ(i.qty)} ${esc(unitCz(i.unit))}</b><button class="btn sm" data-unskip>Objednat</button></div>`).join('')}</details>` : ''}
+      ${o.note ? `<div class="panel panel-b ord-card"><label>Poznámka k objednávce</label>${esc(o.note)}</div>` : ''}`;
+    bind(s);
+    drawComments();
+  }
+
+  function bind(s) {
+    const add = $('#oAdd'); if (add) add.onclick = () => ojPickProducts(code, reload);
+    const picked = () => $$('#todoCard .ord-item').filter(r => $('[data-pick]', r).checked);
+    $$('#todoCard [data-sup]').forEach(sel => sel.onchange = async () => {
+      const it = s.todo.find(i => i.key === sel.closest('[data-k]').dataset.k);
+      try { check(await sb.from('oj_products').update({ supplier_id: sel.value || null, updated_at: nowIso() }).eq('code', it.code)); OJ.products[it.code] = { ...(OJ.products[it.code] || { code: it.code }), supplier_id: sel.value || null }; } catch (e) { toast(e.message, true); }
+    });
+    const send = $('#doSend'); if (send) send.onclick = () => {
+      const rows = picked(); if (!rows.length) return toast('Zaškrtni aspoň jednu položku.', true);
+      const groups = new Map();
+      for (const r of rows) {
+        const it = s.todo.find(i => i.key === r.dataset.k), sid = $('[data-sup]', r).value;
+        if (!sid) return toast('U vybraných položek vyber dodavatele: ' + it.name, true);
+        if (!groups.has(sid)) groups.set(sid, []); groups.get(sid).push(it);
+      }
+      send.disabled = true;
+      act(async () => {
+        for (const [sid, items] of groups) {
+          const lines = items.map(i => { const pr = OJ.products[i.code] || {}; return { ourCode: i.code, code: pr.supplier_code || '', name: pr.supplier_name || i.name, qty: Number(i.qty), unit: i.unit }; });
+          const a = check(await sb.from('oj_aufs').insert({ order_code: code, supplier_id: sid, status: 'sent', sent_at: nowIso(), lines, created_by: S.me.id }).select().single());
+          check(await sb.from('oj_items').update({ auf_id: a.id, decision: 'order' }).in('key', items.map(i => i.key)));
+        }
+      }, 'Označeno jako odeslané dodavateli ✓');
+    };
+    const skip = $('#doSkip'); if (skip) skip.onclick = () => {
+      const keys = picked().map(r => r.dataset.k); if (!keys.length) return toast('Zaškrtni aspoň jednu položku.', true);
+      act(async () => check(await sb.from('oj_items').update({ decision: 'skip' }).in('key', keys)));
+    };
+    $$('[data-unskip]').forEach(b => b.onclick = () => act(async () => check(await sb.from('oj_items').update({ decision: 'order' }).eq('key', b.closest('[data-k]').dataset.k))));
+
+    $$('.ord-card[data-a]').forEach(card => {
+      const a = s.parts.find(x => x.id === card.dataset.a), sh = a.shipment_id && OJ.shipments.find(x => x.id === a.shipment_id);
+      // formulář potvrzení: dostupnost a průběžný součet
+      const avail = $('[data-avail]', card);
+      if (avail) {
+        avail.onchange = () => { $('[data-datebox]', card).hidden = avail.value !== 'date'; };
+        const sum = () => {
+          const c = $('[data-cur]', card).value; let t = 0;
+          $$('.ord-item[data-ix]', card).forEach(r => { t += (Number($('[data-price]', r).value) || 0) * Number(a.lines[r.dataset.ix].qty); });
+          $('[data-sum]', card).innerHTML = `Nákup celkem <b>${t.toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${ordCur(c)}</b>${c !== 'CZK' ? ` <span class="muted small">≈ ${Kc(t * rateOf(c))} (kurz ${rateOf(c).toLocaleString('cs-CZ')})</span>` : ''}`;
+        };
+        card.addEventListener('input', sum); $('[data-cur]', card).onchange = sum; sum();
+      }
+      const got = () => $$('.ord-item[data-ix]', card).filter(r => $('[data-got]', r)?.checked);
+      const stockBtn = $('[data-do="stock"]', card);
+      $$('[data-got]', card).forEach(c => c.onchange = () => { stockBtn.disabled = !got().length; });
+      $$('[data-do]', card).forEach(b => b.onclick = async () => {
+        const what = b.dataset.do;
+        if (what === 'save') {
+          const ref = $('[data-ref]', card).value.trim();
+          if (!ref) return toast('Doplň ref. číslo u dodavatele.', true);
+          const lines = a.lines.map((l, i) => ({ ...l, price: Number($(`.ord-item[data-ix="${i}"] [data-price]`, card).value) }));
+          if (lines.some(l => !(l.price > 0))) return toast('Doplň nákupní cenu u každé položky.', true);
+          const ready = avail.value === 'now', date = $('[data-date]', card).value;
+          if (!ready && !date) return toast('Doplň, od kdy je zboží k vyzvednutí.', true);
+          const cur = $('[data-cur]', card).value;
+          ORD.edit = null;
+          if ($('[data-push]', card)?.checked) {
+            try {
+              const { data, error } = await sb.functions.invoke('hub-orders', { body: { action: 'supplier_ref', orderCode: code, supplier: ojSup(a.supplier_id)?.name || '', ref, setStatus: false } });
+              if (error || data?.error) throw new Error(data?.error || error.message);
+            } catch (e) { toast('Do Shoptetu se ref. číslo nezapsalo: ' + e.message, true); }
+          }
+          return act(() => upd(a.id, { auf_number: ref, lines, currency: cur, rate: rateOf(cur), amount_eur: Math.round(lines.reduce((t, l) => t + l.price * l.qty, 0) * 100) / 100, status: 'confirmed', confirmed_at: a.confirmed_at || nowIso(), ready_now: ready, expected_at: ready ? null : date }), 'Potvrzení uloženo ✓');
+        }
+        if (what === 'edit') { ORD.edit = a.id; return draw(); }
+        if (what === 'cancel') { ORD.edit = null; return draw(); }
+        if (what === 'mail') { try { await ojAufMail(a.id); } catch (e) { toast(e.message, true); } return reload(); }
+        if (what === 'undo') {
+          if (!(await confirmBox('Vrátit k objednání?', 'Objednávka u dodavatele se smaže a položky se vrátí do „Potřeba objednat“. Už odeslaný e-mail tím nevezmeš zpět.', { ok: 'Vrátit', danger: true }))) return;
+          return act(async () => check(await sb.from('oj_aufs').delete().eq('id', a.id)));
+        }
+        if (what === 'paid') return act(() => upd(a.id, { paid_at: ymd(new Date()) }), 'Zaplaceno ✓');
+        if (what === 'unpaid') return act(() => upd(a.id, { paid_at: null }));
+        if (what === 'ship') return ordShipDialog([a], draw);
+        if (what === 'arrived') {
+          const mates = OJ.aufs.filter(x => x.shipment_id === a.shipment_id);
+          const others = [...new Set(mates.map(x => x.order_code).filter(c => c !== code))];
+          if (others.length && !(await confirmBox('Dorazil celý svoz?', `Ve stejném svozu jsou i objednávky ${others.join(', ')}. Označí se jako doručené také.`, { ok: 'Ano, dorazil' }))) return;
+          return act(async () => {
+            const now = nowIso();
+            check(await sb.from('oj_aufs').update({ delivered_at: now, delivery_status: 'ok', updated_at: now }).in('id', mates.map(x => x.id)));
+            check(await sb.from('oj_shipments').update({ status: 'arrived', delivered_at: now, lines: ojLinesFor(a.shipment_id, sh?.lines), updated_at: now }).eq('id', a.shipment_id));
+          }, 'Označeno jako doručené ✓');
+        }
+        if (what === 'all') { $$('[data-got]', card).forEach(c => { c.checked = true; }); stockBtn.disabled = !got().length; return; }
+        if (what === 'skipstock') {
+          if (!(await confirmBox('Uzavřít bez naskladnění?', 'Do Shoptetu se nic nezapíše. Použij, když je zboží naskladněné jinak nebo na sklad nepatří.', { ok: 'Uzavřít' }))) return;
+          return act(() => upd(a.id, { stock_skip: true }), 'Uzavřeno ✓');
+        }
+        if (what === 'stock') {
+          const lines = got().map(r => ({ code: a.lines[r.dataset.ix].ourCode, amount: Number($('[data-qty]', r).value) }));
+          if (lines.some(l => !(l.amount > 0))) return toast('U vybraných položek zadej množství.', true);
+          const writeBuyPrice = $('[data-buy]', card).checked;
+          if (!(await confirmBox('Naskladnit do Shoptetu?', `Na sklad se přičte ${lines.length} ${lines.length === 1 ? 'položka' : 'položek'}${writeBuyPrice ? ' a u produktů se přepíše nákupní cena' : ''}. Naskladnění nejde z Hubu vrátit.`, { ok: 'Naskladnit' }))) return;
+          b.disabled = true; b.innerHTML = '<span class="spin"></span> Naskladňuji…';
+          try {
+            const { data, error } = await sb.functions.invoke('hub-oj', { body: { action: 'auf_stock_in', aufId: a.id, stockId: Number(cfg().shoptetStockId) || 1, lines, writeBuyPrice } });
+            if (error) throw new Error((await error.context?.json?.().catch(() => null))?.error || error.message);
+            if (!data?.ok) throw new Error(data?.error || 'Naskladnění se nepovedlo.');
+            const ok = data.results.filter(x => x.status === 'ok').length, bad = data.results.filter(x => x.status === 'error');
+            const notes = [...bad.map(x => `${x.code}: ${x.message}`), ...(data.warnings || [])];
+            if (notes.length) await modal({ title: ok ? `Naskladněno ${ok}, ale něco potřebuje pozornost` : 'Naskladnění se nepovedlo', body: notes.map(n => `<p>${esc(n)}</p>`).join(''), actions: [{ label: 'Rozumím', value: true, cls: 'primary' }] });
+            else toast(`Naskladněno do Shoptetu: ${ok} ✓`);
+          } catch (e) { toast(e.message, true); }
+          return reload();
+        }
+      });
+      const eta = $('[data-eta]', card);
+      if (eta && sh) eta.onchange = () => act(async () => check(await sb.from('oj_shipments').update({ eta: eta.value || null, updated_at: nowIso() }).eq('id', sh.id)), 'Termín uložen');
+    });
+  }
+  ORD.edit = null;
+  draw();
 }
 
 // ---------- kopírování soupisu čísel objednávek u dodavatele + referencí ----------
-const ojRowOf = a => { const o = OJ.orders.find(x => x.code === a.order_code) || {}; return { num: a.auf_number || '', order: a.order_code, ref: o.ref || '', sup: (ojSup(a.supplier_id) || {}).name || '', amt: a.amount_eur != null ? fmtAmt(a) : '', note: o.note || '' }; };
-async function ojCopyRows(rows, title) {
-  const fmts = { table: 'Tabulka (do Excelu): č. obj. u dodavatele, objednávka, reference, dodavatel, částka', lines: 'Jen čísla objednávek u dodavatele — každé na řádek', comma: 'Jen čísla objednávek u dodavatele — oddělená čárkou', both: 'Č. obj. u dodavatele – reference (každé na řádek)' };
-  const build = f => {
-    const uniq = [...new Map(rows.map(r => [r.num + '|' + r.order, r])).values()];
-    if (f === 'lines') return [...new Set(uniq.map(r => r.num).filter(Boolean))].join('\n');
-    if (f === 'comma') return [...new Set(uniq.map(r => r.num).filter(Boolean))].join(', ');
-    if (f === 'both') return uniq.map(r => [r.num || '(bez čísla)', r.ref || r.order].join(' – ')).join('\n');
-    return ['Č. obj. u dodavatele\tObjednávka\tReference\tDodavatel\tČástka', ...uniq.map(r => [r.num, r.order, r.ref, r.sup, r.amt].join('\t'))].join('\n');
-  };
-  if (!rows.length) return toast('Není co kopírovat.', true);
-  const done = modal({ title: title || 'Kopírovat soupis', body: `<label>Formát</label><select id="cpFmt">${Object.entries(fmts).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select>
-    <label>Soupis <span class="muted small" id="cpN"></span></label><textarea id="cpTxt" rows="9" readonly style="font-family:var(--mono, monospace);font-size:13px"></textarea>
-    <button class="btn primary" id="cpGo" style="margin-top:10px;width:100%">📋 Kopírovat do schránky</button>`, focus: '#cpGo', actions: [{ label: 'Zavřít', value: null }] });
-  setTimeout(() => {
-    const bd = $$('.backdrop').pop(); if (!bd) return; const sel = $('#cpFmt', bd), ta = $('#cpTxt', bd);
-    const draw = () => { ta.value = build(sel.value); $('#cpN', bd).textContent = `· ${ta.value ? ta.value.split('\n').length - (sel.value === 'table' ? 1 : 0) : 0} řádků`; };
-    sel.onchange = draw; draw();
-    $('#cpGo', bd).onclick = async () => {
-      try { await navigator.clipboard.writeText(ta.value); toast('Zkopírováno do schránky ✓'); }
-      catch { ta.removeAttribute('readonly'); ta.select(); toast('Označeno — zkopíruj ručně (Cmd+C)', true); }
-    };
-  }, 40);
-  await done;
-}
 // ---------- záložka Přehled: co teď udělat + co je na cestě ----------
-function ojGo(tab, f = {}) { OJ.tab = tab; ls.set('vh_oj_tab', tab); Object.assign(OJ, { q: '', card: '', ...f }); drawOj(); window.scrollTo(0, 0); }
-function ojMiniBoard(infos, n) {
-  const act = infos.filter(i => ojBucket(i) === 'active');
-  const mini = (st, n) => {
-    const L = act.filter(i => i.stage === st); if (st === 'delivered') L.push(...infos.filter(i => i.stage === 'delivered' && !i.o.archived));
-    const show = L.slice(0, n);
-    return `<div class="mb-col" data-st="${st}"><div class="mb-h" data-go="${st}">${esc(OJ_STAGE[st][0])} <span class="mb-n">${L.length}</span></div>
-      ${show.map(i => { const a = i.aufs[0]; const sup = (i.sups[0] || (a && ojSup(a.supplier_id)) || {}).name || '';
-        return `<div class="mb-card" data-o="${esc(i.o.code)}"><div class="mb-top">${sup ? `<span class="mb-sup">${esc(sup)}</span>` : '<span></span>'}${a && a.auf_number ? `<small>${esc(a.auf_number)}</small>` : ''}</div>
-        <b>${esc(i.o.customer || i.o.ref || i.o.code)}</b><div class="small muted">${esc(i.o.code)} · ${i.items.length} ${i.items.length === 1 ? 'položka' : i.items.length < 5 ? 'položky' : 'položek'}${a && a.amount_eur != null ? ' · ' + fmtAmt(a) : ''}</div>
-        ${a && a.paid_at ? `<span class="mb-ok">✓ Zaplaceno ${czDate(a.paid_at)}</span>` : a && a.expected_at ? `<span class="mb-eta">📅 ETA ${czDate(a.expected_at)}</span>` : ''}</div>`; }).join('') || '<div class="mb-empty">—</div>'}
-      ${L.length > n ? `<button class="mb-more" data-go="${st}">+ ${L.length - n} dalších</button>` : ''}</div>`;
-  };
-  return ['order', 'ordered', 'transit', 'delivered'].map(st => mini(st, n)).join('');
-}
-async function ojOverviewExtra(el) {
-  const alive = () => $('#ojBody') === el && $('#ovRc');
-  const put = (id, html) => { if (alive() && $(id)) $(id).innerHTML = html; };
-  try {
-    if (!hasApp('sklad')) throw 0;
-    const r = check(await sb.from('stock_receipts').select('id,doc_no,supplier,date,item_count,stocked_count,imported,created_at').eq('deleted', false).order('created_at', { ascending: false }).limit(3));
-    put('#ovRc', r.length ? r.map(x => `<a class="rc-row" href="#/sklad"><span class="rc-i">${svgIco('stock')}</span><div class="grow"><b>${esc(x.doc_no || 'Příjemka')}</b> <span class="stp ${x.imported ? 'ok' : 'wait'}">${x.imported ? 'Naskladněno' : 'Čeká'}</span><div class="small muted">${esc(x.supplier || '')} · ${x.item_count || 0} ks položek</div></div><span class="small muted nowrap">${x.date ? czDate(x.date) : ''}</span></a>`).join('') : '<div class="muted small" style="padding:6px 2px">Zatím žádné příjemky.</div>');
-  } catch { put('#ovRc', '<div class="muted small">Nepodařilo se načíst.</div>'); }
-  try {
-    if (!hasApp('kontejnery')) throw 0;
-    const r = check(await sb.from('ct_containers').select('*').neq('status', 'delivered').order('eta', { ascending: true, nullsFirst: false }).limit(3));
-    put('#ovCt', r.length ? r.map(c => `<a class="rc-row" href="#/k/${c.id}"><span class="rc-i">${svgIco('ct')}</span><div class="grow"><b>${esc(c.number || 'bez čísla')}</b> ${CT_ST[c.status] ? ctBadge(c.status) : ''}<div class="small muted">${esc(c.vessel || '')}</div></div><span class="small nowrap">ETA <b>${ctEta(c) ? czDate(ctEta(c)) : '—'}</b></span></a>`).join('') : '<div class="muted small" style="padding:6px 2px">Žádný kontejner na cestě.</div>');
-  } catch { put('#ovCt', '<div class="muted small" style="padding:6px 2px">Kontejnery nejsou k dispozici.</div>'); }
-  try {
-    const r = check(await sb.from('stock_history').select('at,source_label,reference,code,amount').order('at', { ascending: false }).limit(4));
-    put('#ovMv', r.length ? `<table class="dt"><thead><tr><th>Datum</th><th>Produkt / doklad</th><th>Pohyb</th><th class="r">Množství</th></tr></thead><tbody>${r.map(m => `<tr><td class="nowrap">${czDate(String(m.at).slice(0, 10))}</td><td><b>${esc(m.code || '')}</b><div class="small muted">${esc(m.reference || '')}</div></td><td><span class="stp ${Number(m.amount) >= 0 ? 'ok' : 'bad'}">${Number(m.amount) >= 0 ? 'Příjem' : 'Výdej'}</span></td><td class="r nowrap"><b>${Number(m.amount) > 0 ? '+' : ''}${fmtQ(m.amount)}</b></td></tr>`).join('')}</tbody></table>` : '<div class="muted small" style="padding:14px">Zatím žádné pohyby.</div>');
-  } catch { put('#ovMv', '<div class="muted small" style="padding:14px">Nepodařilo se načíst.</div>'); }
-}
-function drawOjOverview(infos) {
-  const el = $('#ojBody'); const act = infos.filter(i => ojBucket(i) === 'active');
-  const toOrder = act.filter(i => i.stage === 'order');
-  const drafts = OJ.aufs.filter(a => a.status === 'draft');
-  const waiting = OJ.aufs.filter(a => a.status === 'sent');
-  const onWay = OJ.aufs.filter(a => a.status === 'confirmed' && !a.delivered_at && (ojSup(a.supplier_id) || {}).active !== false).sort((a, b) => String(a.expected_at || '9999').localeCompare(b.expected_at || '9999'));
-  const toStock = ojStockQueue();
-  const issues = OJ.aufs.filter(a => a.delivery_status === 'issue' && !a.issue_resolved_at);
-  const unpaid = OJ.aufs.filter(a => a.status !== 'draft' && !a.paid_at && (ojSup(a.supplier_id) || {}).active !== false);
-  const overdue = unpaid.filter(a => a.due_at && a.due_at < ymd(new Date()));
-  const unpaidSum = (() => { const m = {}; unpaid.forEach(a => { if (a.amount_eur != null) m[a.currency || 'EUR'] = (m[a.currency || 'EUR'] || 0) + Number(a.amount_eur); }); return Object.entries(m).map(([c, n]) => n.toLocaleString('cs-CZ', { maximumFractionDigits: 2 }) + ' ' + ({ USD: '$', CZK: 'Kč' }[c] || '€')).join(' + ') || 'bez částky'; })();
-  const oldest = a => { const t = Math.min(...a.map(x => new Date(x.sent_at || x.created_at).getTime())); return isFinite(t) ? Math.floor((Date.now() - t) / 864e5) : 0; };
-  const nItems = toOrder.reduce((x, i) => x + i.todo.length, 0);
-  const todo = [
-    [issues.length, '⚠', 'Reklamace k vyřešení', `${issues.length} ${issues.length === 1 ? 'zásilka' : 'zásilek'} s problémem`, () => ojGo('prehled'), 'var(--s-rejected)', 'Zobrazit níže'],
-    [unpaid.length, '💶', 'K zaplacení dodavatelům', `${unpaid.length} ${unpaid.length === 1 ? 'objednávka' : unpaid.length < 5 ? 'objednávky' : 'objednávek'}${overdue.length ? ` · <b style="color:var(--danger)">${overdue.length} po splatnosti</b>` : ''} · ${unpaidSum}`, () => ojGo('aufy', { af: 'unpaid' }), overdue.length ? 'var(--s-rejected)' : 'var(--s-postponed)', 'Zobrazit'],
-    [toStock.length, '📥', 'Dorazilo — naskladnit', `${toStock.length} ${toStock.length === 1 ? 'balík čeká' : toStock.length < 5 ? 'balíky čekají' : 'balíků čeká'} na kontrolu a naskladnění`, () => ojGo('naskladneni'), 'var(--s-confirmed)', 'Otevřít frontu'],
-    [toOrder.length, '🛒', 'Objednat u dodavatele', `${toOrder.length} ${toOrder.length === 1 ? 'objednávka' : toOrder.length < 5 ? 'objednávky' : 'objednávek'} · ${nItems} položek bez objednávky`, () => ojGo('potreba', { card: 'order', view: 'list' }), 'var(--s-postponed)', 'Zobrazit'],
-    [drafts.length, '✉', 'Neodeslané e-maily', `${drafts.length} rozepsaných e-mailů dodavateli`, () => ojGo('aufy', { af: 'draft' }), 'var(--muted)', 'Dokončit'],
-    [waiting.length, '⏳', OJ_STAGE.ordered[0] + ' — čeká na potvrzení', `${waiting.length} objednávek u dodavatele · nejdéle ${oldest(waiting)} dní`, () => ojGo('aufy', { af: 'sent' }), 'var(--s-sent)', 'Zobrazit'],
-  ].filter(x => x[0]);
-  OJ._todo = todo;
-  const eta = a => { if (!a.expected_at) return '<span class="muted">bez termínu</span>'; const d = Math.round((new Date(a.expected_at + 'T12:00') - new Date(ymd(new Date()) + 'T12:00')) / 864e5); return `<span class="tag ${d < 0 ? 'late' : d <= 2 ? '' : 'blue'}">📅 ${czDate(a.expected_at)}</span> <span class="muted small">${d < 0 ? `${-d} d po termínu` : d === 0 ? 'dnes' : d === 1 ? 'zítra' : 'za ' + d + ' d'}</span>`; };
-  const nOrders = act.length;
-  const sumTxt = unpaidSum;
-  const kpi = [
-    ['cart', 'var(--s-sent)', OJ_STAGE.order[0].replace('Potřeba objednat', 'K objednání'), toOrder.length, '', () => ojGo('potreba', { card: 'order', view: 'list' })],
-    ['truck', 'var(--s-sent)', OJ_STAGE.ordered[0], act.filter(i => i.stage === 'ordered').length, '', () => ojGo('potreba', { view: 'board' })],
-    ['ship', 'var(--brand)', OJ_STAGE.transit[0], onWay.length, '', () => ojGo('aufy', { af: 'confirmed' })],
-    ['box', 'var(--s-confirmed)', 'Doručeno <small>(čeká na naskladnění)</small>', toStock.length, '', () => ojGo('naskladneni')],
-    ['card', 'var(--s-rejected)', 'K zaplacení', unpaid.length, `<span class="kpi-pill bad">${sumTxt}</span>`, () => ojGo('aufy', { af: 'unpaid' })],
-  ];
-  OJ._kpi = kpi;
-  const KI = { cart: '<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2.5 3.5h3l2.2 11h10.6l2-8H6.3"/>', truck: NAV_SVG.orders, ship: NAV_SVG.ct, box: NAV_SVG.stock, card: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6 15h4"/>' };
-  const stageOf = a => a.delivered_at ? 'Doručeno' : a.status === 'confirmed' ? OJ_STAGE.transit[0] : OJ_STAGE.ordered[0];
-  const stClass = a => a.delivered_at ? 'ok' : a.status === 'confirmed' ? 'go' : 'wait';
-  const lastAufs = OJ.aufs.filter(a => a.status !== 'draft').sort((x, y) => String(y.created_at || '').localeCompare(String(x.created_at || ''))).slice(0, 5);
-  const dueList = unpaid.slice().sort((x, y) => String(x.due_at || '9999').localeCompare(String(y.due_at || '9999'))).slice(0, 4);
-  el.innerHTML = `
-  <div class="kpis">${kpi.map(([ic, c, l, n, extra], i) => `<button class="panel kpi" data-k="${i}" style="--c:${c}"><span class="kpi-i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${KI[ic]}</svg></span><span class="kpi-t"><span class="kpi-l">${l}</span><b class="kpi-v">${n}</b>${extra}</span></button>`).join('')}</div>
-  <div class="ovg">
-    <div class="ov-main">
-      <section class="panel dash"><div class="dash-h">${svgIco('boards')}<b>Nástěnka objednávek</b><span class="grow"></span><button class="btn sm" id="ovBoard">Otevřít nástěnku ›</button></div>
-        <div class="mini-board">${ojMiniBoard(infos, 2)}</div></section>
-      <div class="ov-two">
-        <section class="panel dash"><div class="dash-h">${svgIco('stock')}<b>Naskladnění (příjemky)</b><span class="grow"></span><a class="btn sm primary" href="#/sklad">＋ Nová příjemka</a></div><div id="ovRc" class="dash-b"><div class="sk" style="height:90px"></div></div><a class="dash-f" href="#/sklad">Zobrazit příjemky →</a></section>
-        <section class="panel dash"><div class="dash-h">${svgIco('ct')}<b>Kontejnery</b><span class="grow"></span>${hasApp('kontejnery') ? '<a class="btn sm primary" href="#/kontejnery">Otevřít</a>' : ''}</div><div id="ovCt" class="dash-b"><div class="sk" style="height:90px"></div></div><a class="dash-f" href="#/kontejnery">Zobrazit všechny kontejnery →</a></section>
-      </div>
-    </div>
-    <div class="ov-side">
-      <section class="panel dash"><div class="dash-h">${svgIco('orders')}<b>Objednávky u dodavatelů</b><span class="grow"></span><button class="btn sm primary" id="ovNew2">Nová objednávka ＋</button></div>
-        <div class="dash-b nopad">${lastAufs.length ? `<table class="dt"><thead><tr><th>Číslo / ref.</th><th>Dodavatel</th><th class="r">Částka</th><th>Stav</th></tr></thead><tbody>${lastAufs.map(a => `<tr class="click" data-o="${esc(a.order_code)}"><td><b>${esc(a.auf_number || a.order_code)}</b></td><td><span class="mb-sup">${esc((ojSup(a.supplier_id) || {}).name || '')}</span></td><td class="r nowrap">${fmtAmt(a)}</td><td><span class="stp ${stClass(a)}">${esc(stageOf(a))}</span></td></tr>`).join('')}</tbody></table>` : '<div class="muted small" style="padding:14px">Zatím žádné objednávky u dodavatelů.</div>'}</div>
-        <a class="dash-f" href="#" id="ovAllA">Zobrazit všechny objednávky →</a></section>
-      <section class="panel dash"><div class="dash-h">${svgIco('cal')}<b>K zaplacení dodavatelům</b><span class="grow"></span><a class="dash-lnk" href="#" id="ovAllP">Všechny platby →</a></div>
-        <div class="dash-b nopad">${dueList.length ? `<table class="dt"><thead><tr><th>Dodavatel</th><th>Č. objednávky</th><th>Splatnost</th><th class="r">Částka</th></tr></thead><tbody>${dueList.map(a => { const d = a.due_at ? Math.round((new Date(a.due_at + 'T12:00') - new Date(ymd(new Date()) + 'T12:00')) / 864e5) : null; return `<tr class="click" data-o="${esc(a.order_code)}"><td><span class="mb-sup">${esc((ojSup(a.supplier_id) || {}).name || '')}</span></td><td>${esc(a.auf_number || a.order_code)}</td><td class="nowrap">${a.due_at ? czDate(a.due_at) : '—'}${d !== null && d < 0 ? ` <span class="late-pill">−${-d} d</span>` : ''}</td><td class="r nowrap">${fmtAmt(a)}</td></tr>`; }).join('')}</tbody></table>` : '<div class="muted small" style="padding:14px">Nic k zaplacení.</div>'}</div></section>
-      <section class="panel dash"><div class="dash-h">${svgIco('moves')}<b>Historie pohybů zásob</b><span class="grow"></span><a class="dash-lnk" href="#/pohyby">Zobrazit historii →</a></div><div id="ovMv" class="dash-b nopad"><div class="sk" style="height:90px;margin:10px"></div></div></section>
-    </div>
-  </div>
-    <h3 class="oj-h">Co teď udělat</h3>
-  ${todo.length ? `<div class="oj-todo">${todo.map((t, i) => `<button class="panel oj-t" data-t="${i}" style="--c:${t[5]}"><span class="oj-ti">${t[1]}</span><div class="grow"><b>${t[2]}</b><div class="muted small">${t[3]}</div></div><span class="btn sm">${t[6]} ›</span></button>`).join('')}</div>`
-    : '<div class="panel empty-big"><div class="ill">✅</div><h3>Všechno vyřízeno</h3><p>Nic nečeká na objednání ani na kontrolu. Novou objednávku zboží na sklad založíš tlačítkem níže.</p></div>'}
-  <div style="margin:10px 0 4px;display:flex;gap:10px;flex-wrap:wrap"><button class="btn primary" id="ovNew">＋ Objednávka na sklad</button><button class="btn" id="ovAll">Objednávky ze Shoptetu ›</button></div>
-  <h3 class="oj-h">Dodavatelé</h3>
-  <div class="oj-sups">${ojActiveSups().sort((a, b) => a.name.localeCompare(b.name)).map(x => { const si = ojSupInfos(x.id).filter(i => ojBucket(i) === 'active'); const c = k => si.filter(i => i.stage === k).length; const an = OJ.aufs.filter(a => a.supplier_id === x.id && a.status === 'confirmed' && !a.delivered_at).length;
-    return `<button class="panel oj-sup" data-s="${x.id}"><b>${ojSupLabel(x)}</b><div class="oj-sc"><span><b>${c('order')}</b> k objednání</span><span><b>${c('ordered')}</b> objednáno</span><span><b>${an + c('transit') * 0}</b> na cestě</span></div></button>`; }).join('') || '<div class="panel panel-b muted">Zatím žádný dodavatel.</div>'}</div>
-  <h3 class="oj-h">Na cestě <span class="muted small">— objednáno a potvrzeno, ještě nedorazilo</span></h3>
-  ${onWay.length ? `<div class="panel" style="overflow-x:auto"><table class="list"><thead><tr><th>Dodavatel</th><th>Objednávka</th><th>Č. obj. u dodavatele</th><th>Položek</th><th class="r">Částka</th><th>Očekáváno</th><th></th></tr></thead><tbody>
-    ${onWay.map(a => { const sh = OJ.shipments.find(x => x.id === a.shipment_id); const o = OJ.orders.find(x => x.code === a.order_code); return `<tr class="click" data-o="${esc(a.order_code)}"><td><b>${ojSupLabel(ojSup(a.supplier_id))}</b></td><td><u>${esc(a.order_code)}</u>${o && o.kind === 'stock' ? ' <span class="tag blue">na sklad</span>' : ''}</td><td>${esc(a.auf_number)}</td><td>${a.lines.length}</td><td class="r nowrap">${fmtAmt(a)}</td><td class="nowrap">${eta(a)}${sh ? ` <span class="tag grey">${esc(sh.reference)}</span>` : ''}</td><td class="nowrap">${sh ? `<a class="btn sm" href="#/svoz/${sh.id}">Svoz ›</a>` : `<button class="btn sm primary" data-recv="${a.id}">📥 Přijmout</button>`}</td></tr>`; }).join('')}</tbody></table></div>`
-    : '<div class="panel panel-b muted">Zatím nic na cestě. Objednávku dodavateli odešli v záložce Objednávky a po potvrzení se tu objeví.</div>'}
-  ${issues.length ? `<h3 class="oj-h">Reklamace</h3><div class="panel" style="overflow-x:auto"><table class="list"><thead><tr><th>Dodavatel</th><th>Objednávka</th><th>Č. obj. u dodavatele</th><th>Problém</th><th></th></tr></thead><tbody>
-    ${issues.map(a => `<tr class="click" data-o="${esc(a.order_code)}"><td><b>${ojSupLabel(ojSup(a.supplier_id))}</b></td><td><u>${esc(a.order_code)}</u></td><td>${esc(a.auf_number)}</td><td>${esc(a.delivery_note) || '<span class="muted">bez poznámky</span>'}</td><td><button class="btn sm" data-resolve="${a.id}">✓ Vyřešeno</button></td></tr>`).join('')}</tbody></table></div>` : ''}`;
-  $$('.kpi', el).forEach(b => b.onclick = () => OJ._kpi[b.dataset.k][5]());
-  $('#ovBoard').onclick = () => ojGo('potreba', { view: 'board' }); $('#ovNew2').onclick = ojManualOrder;
-  $('#ovAllA').onclick = e => { e.preventDefault(); ojGo('aufy'); }; $('#ovAllP').onclick = e => { e.preventDefault(); ojGo('aufy', { af: 'unpaid' }); };
-  $$('.mb-h, .mb-more', el).forEach(b => b.onclick = () => ojGo('potreba', { view: 'board' }));
-  $$('.mb-card', el).forEach(c => c.onclick = () => { location.hash = orderHref(c.dataset.o); });
-  $$('.dt tr.click', el).forEach(r => r.onclick = () => { location.hash = orderHref(r.dataset.o); });
-  ojOverviewExtra(el);
-  $$('.oj-t', el).forEach(b => b.onclick = () => OJ._todo[b.dataset.t][4]());
-  $('#ovNew').onclick = ojManualOrder; $('#ovAll').onclick = () => ojGo('potreba'); $$('.oj-sup', el).forEach(b => b.onclick = () => ojGo('sup:' + b.dataset.s));
-  $$('tr.click', el).forEach(r => r.onclick = e => { if (e.target.closest('[data-recv],[data-resolve],a')) return; location.hash = orderHref(r.dataset.o); });
-  $$('[data-recv]', el).forEach(b => b.onclick = e => { e.stopPropagation(); ojReceiveAuf(b.dataset.recv); });
-  $$('[data-resolve]', el).forEach(b => b.onclick = async e => { e.stopPropagation(); try { check(await sb.from('oj_aufs').update({ issue_resolved_at: nowIso(), updated_at: nowIso() }).eq('id', b.dataset.resolve)); await loadOj(); drawOj(); toast('Reklamace vyřešena'); } catch (er) { toast(er.message, true); } });
-}
-
 // ---------- záložka Objednávky ----------
-function waitTag(i) {
-  if (i.stage !== 'ordered') return '';
-  const t = Math.min(...i.aufs.filter(a => a.status === 'sent' && a.sent_at).map(a => new Date(a.sent_at).getTime()));
-  if (!isFinite(t)) return '';
-  const d = Math.floor((Date.now() - t) / 864e5);
-  return ` <span class="tag ${d >= 5 ? 'late' : 'grey'}" title="Od odeslání e-mailu dodavateli">čeká ${d === 0 ? 'od dneška' : d + ' ' + (d === 1 ? 'den' : d < 5 ? 'dny' : 'dní')}</span>`;
-}
-function dashes(stage) { const n = OJ_STAGE[stage][2]; return `<span class="dashes ${stage}">${[1, 2, 3, 4].map(i => `<i class="${i <= n ? 'on' : ''}"></i>`).join('')}</span>`; }
-function drawOjOrders(infos) {
-  const el = $('#ojBody'); const board = OJ.view === 'board'; const act = infos.filter(i => ojBucket(i) === 'active');
-  const cnt = k => act.filter(i => i.stage === k).length;
-  const cards = [['order', '🛒', OJ_STAGE.order[0], cnt('order'), 'var(--s-postponed)'], ['ordered', '✉', OJ_STAGE.ordered[0], cnt('ordered'), 'var(--s-sent)'], ['transit', '🚚', OJ_STAGE.transit[0], cnt('transit'), 'var(--brand)'],
-    ['delivered', '✓', OJ_STAGE.delivered[0], infos.filter(i => i.stage === 'delivered' && !i.o.archived).length, 'var(--s-confirmed)'], ['issue', '⚠', OJ_STAGE.issue[0], cnt('issue'), 'var(--s-rejected)']];
-  const bucketCnt = b => infos.filter(i => ojBucket(i) === b).length;
-  const q = fold(OJ.q).trim();
-  let list = infos.filter(i => {
-    if (board) { if (i.o.archived || i.stage === 'none') return false; }
-    else if (OJ.card) { if (OJ.card === 'delivered' ? !(i.stage === 'delivered' && !i.o.archived) : !(ojBucket(i) === 'active' && i.stage === OJ.card)) return false; }
-    else if (ojBucket(i) !== OJ.filter) return false;
-    if (OJ.kindEff && (i.o.kind || 'customer') !== OJ.kindEff) return false;
-    if (OJ.pay === 'unpaid' && !i.aufs.some(a => a.status !== 'draft' && !a.paid_at)) return false;
-    if (OJ.pay === 'paid' && !i.aufs.some(a => a.paid_at)) return false;
-    if (!OJ.curSup && OJ.sup && !i.items.some(x => (OJ.products[x.code] || {}).supplier_id === OJ.sup)) return false;
-    if (!q) return true;
-    return fold([i.o.code, i.o.customer, i.o.note, i.o.ref, ...OJ.comments.filter(c => c.order_code === i.o.code).map(c => c.text), ...i.aufs.map(a => a.note), ...i.aufs.map(a => a.auf_number + ' ' + a.order_code), ...i.sups.map(x => x.name), ...i.items.map(x => x.code + ' ' + x.name + ' ' + ((OJ.products[x.code] || {}).supplier_code || ''))].join(' ')).includes(q);
-  });
-  if (board) return drawOjBoard(el, list);
-  el.innerHTML = `
-  ${ojStockBanner()}
-  <div class="stats oj-cards">${cards.map(([k, ic, l, n, c]) => `<button class="panel stat click ${OJ.card === k ? 'on' : ''}" data-card="${k}" style="--c:${c}"><div class="k">${ic}</div><div class="v">${n}</div><div class="s">${l}</div></button>`).join('')}</div>
-  ${ojToolbar(`<div class="chips" id="ojF">${[['active', 'Aktivní'], ['done', 'Vyřízené'], ['archive', 'Archiv']].map(([k, l]) => `<button class="chip ${!OJ.card && OJ.filter === k ? 'on' : ''}" data-f="${k}">${l} <span class="tag grey">${bucketCnt(k)}</span></button>`).join('')}</div>`)}
-  ${OJ.card ? `<p class="muted small" style="margin:-4px 0 10px">Filtr: <b>${OJ_STAGE[OJ.card][0]}</b> · <a href="#" id="ojClr">zrušit</a></p>` : ''}
-  <div class="panel" id="ojOrdList">${list.length ? list.map(i => {
-    const [lbl, st] = OJ_STAGE[i.stage]; const sup = i.sups.map(s => ojSupLabel(s)).join(' · ');
-    return `<a class="oj-row" href="${orderHref(i.o.code)}" style="--c:${({ rejected: 'var(--s-rejected)', postponed: 'var(--s-postponed)', sent: 'var(--s-sent)', confirmed: 'var(--s-confirmed)', draft: 'var(--muted)' })[st]}">
-      <div class="grow"><b>${highlight(i.o.code, OJ.q)}</b>${i.o.kind === 'stock' ? '<span class="tag blue">na sklad</span>' : i.o.manual ? '<span class="tag grey">ruční</span>' : ''}${i.aufs.some(a => a.status === 'draft') ? ' <span class="tag">e-mail neodeslán</span>' : ''}${waitTag(i)}<div class="muted small">${esc(String(i.o.order_date).slice(0, 10))} · ${i.orderable.length} ${i.orderable.length === 1 ? 'položka' : i.orderable.length < 5 ? 'položky' : 'položek'}${sup ? ' · ' + sup : ''}${i.o.customer ? ' · ' + esc(i.o.customer) : ''}</div></div>
-      ${dashes(i.stage)}<span class="st" data-s="${st}">${lbl}</span><span class="muted">›</span></a>`; }).join('') : `<div class="empty-big"><div class="ill">✅</div><h3>Tady nic není</h3><p>${OJ.kindEff === 'stock' ? 'Vlastní objednávky zboží na sklad založíš tlačítkem „＋ Objednávka na sklad“.' : 'Objednávky ve stavu „Potřeba objednat“ se načtou tlačítkem nahoře.'}</p></div>`}</div>`;
-  $$('[data-card]', el).forEach(b => b.onclick = () => { OJ.card = OJ.card === b.dataset.card ? '' : b.dataset.card; drawOj(); });
-  $$('#ojF .chip', el).forEach(b => b.onclick = () => { OJ.card = ''; OJ.filter = b.dataset.f; drawOj(); });
-  ojBindBar();
-  const clr = $('#ojClr'); if (clr) clr.onclick = e => { e.preventDefault(); OJ.card = ''; drawOj(); };
-}
 // =====================================================================
 // NASKLADNĚNÍ Z OBJEDNÁVEK: fronta doručeného zboží, které čeká na ruční naskladnění do Shoptetu
 // balík = svoz, který dorazil, nebo objednávka u dodavatele označená „Doručeno“ bez svozu
 // =====================================================================
-function ojStockQueue() {
-  const out = [];
-  for (const sh of OJ.shipments.filter(x => x.status === 'arrived')) {
-    const lines = Array.isArray(sh.lines) ? sh.lines : [];
-    if (!lines.some(l => !l.stocked && !l.skip)) continue;
-    const as = OJ.aufs.filter(a => a.shipment_id === sh.id);
-    out.push({ key: 's:' + sh.id, kind: 'svoz', id: sh.id, title: sh.reference || sh.title || 'Svoz', sub: [...new Set(as.map(a => (ojSup(a.supplier_id) || {}).name).filter(Boolean))].join(' · ') || sh.note || '', orders: [...new Set(as.map(a => a.order_code))], at: sh.delivered_at || sh.created_at || '', lines, sh });
-  }
-  for (const a of OJ.aufs) {
-    if (!a.delivered_at || a.shipment_id || a.stock_skip) continue;
-    if (a.delivery_status === 'issue' && !a.issue_resolved_at) continue;
-    const o = OJ.orders.find(x => x.code === a.order_code); if (!o || o.archived) continue;
-    const lines = (a.lines || []).filter(l => l.ourCode).map(l => { const id = a.id.slice(0, 8) + '|' + l.ourCode; return { id, code: l.ourCode, name: (OJ.products[l.ourCode] || {}).name || l.name, qty: Number(l.qty), unit: unitCz(l.unit), aufId: a.id, aufNumber: a.auf_number, orderCode: a.order_code, ...(OJ.nsEdit[id] || {}) }; });
-    if (!lines.some(l => !l.skip)) continue;
-    out.push({ key: 'a:' + a.id, kind: 'auf', id: a.id, title: a.auf_number || a.order_code, sub: (ojSup(a.supplier_id) || {}).name || '', orders: [a.order_code], at: a.delivered_at, lines, auf: a });
-  }
-  return out.sort((x, y) => String(y.at).localeCompare(String(x.at)));
-}
-const nsLeft = p => p.lines.filter(l => !l.stocked && !l.skip);
-const nsWord = n => n === 1 ? 'balík' : n < 5 ? 'balíky' : 'balíků';
-const ojStockBanner = () => { const n = ojStockQueue().length; return n ? `<a class="panel panel-b oj-banner" href="#/objednavky" data-go-stock><span style="font-size:22px">📥</span><div class="grow"><b>${n} ${nsWord(n)} ${n === 1 ? 'čeká' : n < 5 ? 'čekají' : 'čeká'} na naskladnění</b><div class="muted small">Doručené zboží — otevři „Naskladnění“, vyber, co poslat do Shoptetu.</div></div><span class="btn primary">Otevřít ›</span></a>` : ''; };
-document.addEventListener('click', e => { const b = e.target.closest('[data-go-stock]'); if (b) { e.preventDefault(); ojGo('naskladneni'); } });
-function drawOjStockIn() {
-  const el = $('#ojBody'); const q = ojStockQueue();
-  for (const k of [...OJ.nsSel]) if (!q.some(p => p.key === k)) OJ.nsSel.delete(k);
-  const stc = cfg(); const sk = stc.shoptetStockName || 'Sklad ' + (stc.shoptetStockId ?? 1);
-  const chosen = q.filter(p => OJ.nsSel.has(p.key)); const nLines = chosen.reduce((t, p) => t + nsLeft(p).length, 0);
-  const skipped = OJ.aufs.filter(a => a.stock_skip && a.delivered_at && !a.shipment_id && (OJ.orders.find(o => o.code === a.order_code) || {}).archived !== true);
-  const pack = p => `<section class="panel ns-pack${OJ.nsSel.has(p.key) ? ' on' : ''}" data-k="${esc(p.key)}">
-    <div class="ns-ph"><label class="ns-chk" title="Vybrat k naskladnění"><input type="checkbox" data-sel ${OJ.nsSel.has(p.key) ? 'checked' : ''}></label>
-      <div class="grow"><b>${esc(p.title)}</b> ${p.kind === 'svoz' ? '<span class="tag blue">svoz</span>' : ''}<div class="muted small">${[p.sub && esc(p.sub), 'objednávky: ' + p.orders.map(c => `<a href="${orderHref(c)}"><u>${esc(c)}</u></a>`).join(', '), p.at && 'doručeno ' + czDate(String(p.at).slice(0, 10))].filter(Boolean).join(' · ')}</div></div>
-      ${p.kind === 'svoz' ? `<a class="btn sm" href="#/svoz/${p.id}">Otevřít svoz</a>` : ''}<button class="btn sm" data-drop title="Odebrat celý balík z fronty (nic se do Shoptetu nepošle)">Odebrat z fronty</button></div>
-    <div style="overflow-x:auto"><table class="list ns-t"><thead><tr><th>Kód</th><th>Produkt</th><th>Objednávka</th><th class="r">Objednáno</th><th class="r">Dorazilo</th><th></th></tr></thead><tbody>
-    ${p.lines.filter(l => !l.stocked).map(l => `<tr data-l="${esc(l.id)}" class="${l.skip ? 'ns-skip' : ''}"><td class="nowrap"><b>${esc(l.code)}</b></td><td>${esc(l.name)}</td><td class="small muted nowrap">${esc(l.orderCode || '')}</td><td class="r nowrap">${fmtQ(l.qty)} ${esc(l.unit)}</td>
-      <td class="r nowrap"><input type="number" step="any" min="0" data-got value="${l.got ?? l.qty}" style="width:96px;text-align:right" ${l.skip ? 'disabled' : ''}> ${esc(l.unit)}</td>
-      <td class="r"><button class="btn sm" data-skip title="${l.skip ? 'Vrátit řádek do naskladnění' : 'Tento řádek nenaskladňovat'}">${l.skip ? '↺ Vrátit' : '✕'}</button></td></tr>`).join('')}</tbody></table></div></section>`;
-  el.innerHTML = `${ojPageHint()}
-  ${q.length ? `<div class="panel panel-b ns-bar"><label class="chk ns-all"><input type="checkbox" id="nsAll" ${chosen.length === q.length ? 'checked' : ''}> Vybrat vše</label><span class="muted small grow">Vybráno <b>${chosen.length}</b> z ${q.length} ${q.length === 1 ? 'balíku' : 'balíků'} · ${nLines} řádků · sklad: ${esc(sk)} · do Shoptetu se <b>přičte</b> (nikdy nepřepíše)</span>
-    <button class="btn primary lg" id="nsPush" ${nLines ? '' : 'disabled'}>📥 Naskladnit vybrané do Shoptetu (${nLines})</button></div>` : ''}
-  ${q.map(pack).join('') || `<div class="panel empty-big"><div class="ill">✅</div><h3>Nic nečeká na naskladnění</h3><p>Až na nástěnce přesuneš objednávku do „${OJ_STAGE.delivered[0]}“, objeví se tady a ty ji ručně odklikneš do Shoptetu.</p></div>`}
-  ${skipped.length ? `<details class="panel panel-b ns-skipped"><summary>Odebráno z fronty (${skipped.length})</summary>${skipped.map(a => `<div class="ns-sk"><div class="grow"><b>${esc(a.auf_number || a.order_code)}</b> <span class="muted small">${esc((ojSup(a.supplier_id) || {}).name || '')} · obj. ${esc(a.order_code)}</span></div><button class="btn sm" data-back="${a.id}">Vrátit do fronty</button></div>`).join('')}</details>` : ''}`;
-  const sync = () => drawOjStockIn();
-  $$('.ns-pack', el).forEach(sec => {
-    const p = q.find(x => x.key === sec.dataset.k);
-    $('[data-sel]', sec).onchange = e => { e.target.checked ? OJ.nsSel.add(p.key) : OJ.nsSel.delete(p.key); sync(); };
-    $$('[data-got]', sec).forEach(i => i.onchange = async () => {
-      const id = i.closest('tr').dataset.l; const v = toNum(i.value); if (!(v >= 0)) return;
-      if (p.kind === 'auf') { OJ.nsEdit[id] = { ...(OJ.nsEdit[id] || {}), got: v }; return toast('Počet upraven'); }
-      try { p.sh.lines.find(l => l.id === id).got = v; check(await sb.from('oj_shipments').update({ lines: p.sh.lines, updated_at: nowIso() }).eq('id', p.id)); toast('Uloženo'); } catch (e) { toast(e.message, true); }
-    });
-    $$('[data-skip]', sec).forEach(b => b.onclick = async () => {
-      const id = b.closest('tr').dataset.l; const l = p.lines.find(x => x.id === id);
-      if (p.kind === 'auf') { OJ.nsEdit[id] = { ...(OJ.nsEdit[id] || {}), skip: !l.skip }; return sync(); }
-      try { const ln = p.sh.lines.find(x => x.id === id); ln.skip = !ln.skip; check(await sb.from('oj_shipments').update({ lines: p.sh.lines, updated_at: nowIso() }).eq('id', p.id)); drawOj(); } catch (e) { toast(e.message, true); }
-    });
-    $('[data-drop]', sec).onclick = async () => {
-      if (!(await confirmBox('Odebrat z fronty?', p.kind === 'svoz' ? 'Všechny nenaskladněné řádky svozu se označí „nenaskladňovat“. Do Shoptetu se nic nepošle; svoz najdeš dál v záložce Svozy.' : 'Balík zmizí z fronty a nic se do Shoptetu nepošle. Najdeš ho dole v „Odebráno z fronty“ a můžeš ho vrátit.', { ok: 'Odebrat' }))) return;
-      try {
-        if (p.kind === 'svoz') { p.sh.lines.forEach(l => { if (!l.stocked) l.skip = true; }); check(await sb.from('oj_shipments').update({ lines: p.sh.lines, updated_at: nowIso() }).eq('id', p.id)); }
-        else { check(await sb.from('oj_aufs').update({ stock_skip: true, updated_at: nowIso() }).eq('id', p.id)); p.auf.stock_skip = true; }
-        drawOj(); toast('Odebráno z fronty');
-      } catch (e) { toast(e.message, true); }
-    };
-  });
-  $$('[data-back]', el).forEach(b => b.onclick = async () => { try { check(await sb.from('oj_aufs').update({ stock_skip: false, updated_at: nowIso() }).eq('id', b.dataset.back)); OJ.aufs.find(a => a.id === b.dataset.back).stock_skip = false; drawOj(); } catch (e) { toast(e.message, true); } });
-  const all = $('#nsAll'); if (all) all.onchange = () => { OJ.nsSel = new Set(all.checked ? q.map(p => p.key) : []); sync(); };
-  const push = $('#nsPush'); if (push) push.onclick = ojStockPush;
-}
-const ojPageHint = () => `<p class="muted small" style="margin:0 0 12px">Sem přibude zboží, které na nástěnce přesuneš do „${OJ_STAGE.delivered[0]}“. Zaškrtni, co chceš naskladnit, uprav počty v „Dorazilo“ (nebo řádek vyřaď) a pošli to do Shoptetu.</p>`;
-async function ojStockPush() {
-  const chosen = ojStockQueue().filter(p => OJ.nsSel.has(p.key));
-  const list = chosen.flatMap(p => nsLeft(p));
-  if (!list.length) return toast('Není co naskladňovat — všechny řádky jsou vyřazené.', true);
-  const zero = list.filter(l => !(toNum(l.got ?? l.qty) > 0));
-  if (zero.length) return toast('U ' + zero.map(l => l.code).join(', ') + ' je nulové množství. Doplň „Dorazilo“, nebo řádek vyřaď.', true);
-  const stc = cfg(); const stockId = Number(stc.shoptetStockId) || 1; const stockName = stc.shoptetStockName || 'sklad ' + stockId;
-  const odd = list.filter(l => !['ks', 'm²'].includes(l.unit)); const big = list.filter(l => toNum(l.got ?? l.qty) >= 5000).length;
-  const ok = await modal({ title: 'Naskladnit do Shoptetu?',
-    body: `<p>Do skladu <b>${esc(stockName)}</b> se <b>přidá</b>:</p><div class="push-list">${list.map(l => `<div><code>${esc(l.code)}</code><span>${esc(l.name)}</span><b>+${fmtQ(l.got ?? l.qty)} ${esc(l.unit)}</b></div>`).join('')}</div>
-      ${odd.length ? `<p class="warn-t">⚠ U ${odd.map(l => esc(l.code)).join(', ')} je jednotka „${esc(odd[0].unit)}“. Ve Shoptetu se sklad počítá ve své jednotce (třeba m²) — ověř, že počet v „Dorazilo“ je ve stejné.</p>` : ''}${big ? `<p class="warn-t">⚠ ${big} řádků má velké množství — zkontroluj počty.</p>` : ''}
-      <p class="muted small">Zápis do Shoptetu už jedním klikem nevrátíš. Co se povede, se nikdy nepošle podruhé.</p>`,
-    actions: [{ label: 'Zrušit', value: false }, { label: `Naskladnit ${list.length} ${list.length === 1 ? 'řádek' : list.length < 5 ? 'řádky' : 'řádků'}`, value: true, cls: 'primary' }] });
-  if (!ok) return;
-  const btn = $('#nsPush'); if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Posílám do Shoptetu…'; }
-  try {
-    const shipIds = chosen.filter(p => p.kind === 'svoz').map(p => p.id);
-    const loose = chosen.filter(p => p.kind === 'auf');
-    if (loose.length) {
-      // doručené objednávky bez svozu se vedou jako jeden příjem (svoz), ať je vidět, co se kdy naskladnilo
-      const ref = nextRef(); const now = nowIso();
-      const row = check(await sb.from('oj_shipments').insert({ reference: ref, title: ref, note: [...new Set(loose.map(p => p.sub).filter(Boolean))].join(' · '), status: 'arrived', delivered_at: now, created_by: S.me.id }).select().single());
-      check(await sb.from('oj_aufs').update({ shipment_id: row.id, updated_at: now }).in('id', loose.map(p => p.id)));
-      await loadOj();
-      const lines = ojLinesFor(row.id).map(l => { const e = OJ.nsEdit[l.id]; return e ? { ...l, ...(e.got != null ? { got: e.got } : {}), ...(e.skip ? { skip: true } : {}) } : l; });
-      check(await sb.from('oj_shipments').update({ lines, updated_at: now }).eq('id', row.id));
-      loose.forEach(p => p.lines.forEach(l => { delete OJ.nsEdit[l.id]; }));
-      shipIds.push(row.id);
-    }
-    let good = 0; const bad = [];
-    for (const sid of shipIds) {
-      const r = await shoptetCall({ action: 'svoz_stock_in', shipmentId: sid, stockId });
-      good += r.results.filter(x => x.status === 'ok').length; bad.push(...r.results.filter(x => x.status === 'error'));
-    }
-    await loadOj(); OJ.nsSel.clear(); drawOj();
-    if (!bad.length) toast(`Naskladněno do Shoptetu: ${good} řádků ✓`);
-    else await modal({ title: good ? `Naskladněno ${good}, ale ${bad.length} se nepovedlo` : 'Naskladnění se nepovedlo', body: `<div class="push-list err">${bad.map(x => `<div><code>${esc(x.code)}</code><span>${esc(x.message || x.status)}</span></div>`).join('')}</div><p class="muted small">Co se povedlo, je označené. Ostatní zůstávají ve frontě a po opravě je můžeš poslat znovu.</p>`, actions: [{ label: 'Rozumím', value: null, cls: 'primary' }] });
-  } catch (e) { toast(e.message, true); try { await loadOj(); } catch {} drawOj(); }
-}
 const ojNextStockCode = () => { const y = new Date().getFullYear(); const n = OJ.orders.map(o => (String(o.code).match(new RegExp('^NS-' + y + '-(\\d+)$')) || [])[1]).filter(Boolean).map(Number); return `NS-${y}-${String((n.length ? Math.max(...n) : 0) + 1).padStart(3, '0')}`; };
 async function ojManualOrder() {
   const v = await modal({ title: 'Nová objednávka', body: `<p class="muted small"><b>Na sklad</b> = zboží, které objednáváme jen tak (bez zákaznické objednávky), ať máme přehled, co je na cestě. <b>Zákaznická</b> = objednávka, která není ve Shoptetu ve stavu „Potřeba objednat“ (SK e-shop, zakázka…).</p>
@@ -3852,218 +3836,12 @@ document.addEventListener('click', e => { const b = e.target.closest('#kindSeg b
 // =====================================================================
 // NÁSTĚNKA OBJEDNÁVEK (jako Trello): sloupce = fáze, karty se přetahují myší nebo přes „⋯“
 // =====================================================================
-const OJ_COLS = ['order', 'ordered', 'transit', 'delivered', 'issue'];
-const OJ_COL_COLOR = { rejected: 'var(--s-rejected)', postponed: 'var(--s-postponed)', sent: 'var(--s-sent)', confirmed: 'var(--s-confirmed)', draft: 'var(--muted)' };
-const ojViewSeg = () => `<div class="seg" id="ojV"><button data-v="board" class="${OJ.view === 'board' ? 'on' : ''}">Nástěnka</button><button data-v="list" class="${OJ.view === 'list' ? 'on' : ''}">Seznam</button></div>`;
-const ojKindSel = () => `<select id="ojKind" class="of-who" title="Druh objednávky"><option value="">Všechny objednávky</option><option value="customer" ${OJ.kind === 'customer' ? 'selected' : ''}>Zákaznické (Shoptet)</option><option value="stock" ${OJ.kind === 'stock' ? 'selected' : ''}>Na sklad (vlastní)</option></select>`;
-const ojPaySel = () => `<select id="ojPay" class="of-who" title="Platba dodavateli"><option value="">Platba: vše</option><option value="unpaid" ${OJ.pay === 'unpaid' ? 'selected' : ''}>Nezaplaceno</option><option value="paid" ${OJ.pay === 'paid' ? 'selected' : ''}>Zaplaceno</option></select>`;
-const ojFilterCount = () => (OJ.q ? 1 : 0) + (OJ.curSup || !OJ.sup ? 0 : 1) + (OJ.kind ? 1 : 0) + (OJ.pay ? 1 : 0);
 // společný filtr nad nástěnkou i seznamem: hledání, dodavatel, druh, platba
-const ojToolbar = extra => `<div class="oj-bar"><div class="search oj-q"><span class="ic">⌕</span><input id="ojq" placeholder="Hledat objednávku, zákazníka, č. obj. u dodavatele, položku…" value="${esc(OJ.q)}"></div>
-  ${extra || ''}${OJ.curSup ? '' : `<select id="ojSupF" class="of-who" title="Filtrovat podle dodavatele">${supOptions(OJ.sup, 'Všichni dodavatelé')}</select>`}${ojKindSel()}${ojPaySel()}${ojFilterCount() ? `<button class="btn sm" id="ojClrF">✕ Zrušit filtry (${ojFilterCount()})</button>` : ''}
-  <span class="grow"></span>${ojViewSeg()}<button class="btn primary of-new" id="ojManual">＋ Objednávka na sklad</button></div>`;
-function ojBindBar() {
-  $('#ojq').oninput = e => { OJ.q = e.target.value; const p = e.target.selectionStart; drawOj(); const n = $('#ojq'); n.focus(); n.setSelectionRange(p, p); };
-  if ($('#ojSupF')) $('#ojSupF').onchange = e => { OJ.sup = e.target.value; drawOj(); };
-  $('#ojPay').onchange = e => { OJ.pay = e.target.value; drawOj(); };
-  const c = $('#ojClrF'); if (c) c.onclick = () => { OJ.q = ''; OJ.sup = ''; OJ.kind = ''; OJ.pay = ''; drawOj(); };
-  $('#ojManual').onclick = ojManualOrder; ojBindView();
-}
-function ojBindView() { const k = $('#ojKind'); if (k) k.onchange = () => { OJ.kind = k.value; drawOj(); }; $$('#ojV button').forEach(b => b.onclick = () => { OJ.view = b.dataset.v; ls.set('vh_oj_view', OJ.view); drawOj(); }); }
-function ojCard(i) {
-  const o = i.o; const sup = i.sups.map(ojSupLabel).join(' · ');
-  const its = i.orderable.slice(0, 3).map(x => `${esc(x.code)} · ${fmtQ(x.qty)} ${esc(unitCz(x.unit))}`).join('<br>') + (i.orderable.length > 3 ? `<br>+ ${i.orderable.length - 3} dalších` : '');
-  return `<article class="card ojc${OJ.moved === o.code ? ' moved' : ''}" draggable="true" data-code="${esc(o.code)}">
-    <div class="t"><span class="no">${highlight(o.code, OJ.q)}</span><span>${o.order_date ? czDate(String(o.order_date).slice(0, 10)) : ''}</span></div>
-    ${o.customer ? `<div class="cu">${esc(o.customer)}</div>` : ''}
-    ${o.ref ? `<div class="small"><span class="tag blue">${highlight(o.ref, OJ.q)}</span></div>` : ''}
-    <div class="nt">${its || '<span class="muted">žádné položky k objednání</span>'}</div>
-    ${i.aufs.length ? `<div class="small oj-ci">${i.aufs.slice(0, 2).map(a => [a.auf_number && '<b>' + esc(a.auf_number) + '</b>', a.amount_eur != null && fmtAmt(a), a.expected_at && !a.delivered_at && '📅 ' + czDate(a.expected_at)].filter(Boolean).join(' · ')).filter(Boolean).join('<br>')}</div>` : ''}
-    ${i.aufs.some(a => a.status !== 'draft') ? `<div class="small oj-pay">${i.aufs.filter(a => a.status !== 'draft').slice(0, 2).map(ojPayTag).join(' ')}</div>` : ''}
-    ${o.note ? `<div class="small muted oj-note">📝 ${esc(o.note)}</div>` : ''}
-    ${OJ.comments.some(c => c.order_code === o.code) ? `<div class="small muted">💬 ${OJ.comments.filter(c => c.order_code === o.code).length}</div>` : ''}
-    <div class="b">${sup ? `<span>${sup}</span>` : '<span class="tag">bez dodavatele</span>'}${o.kind === 'stock' ? '<span class="tag blue">na sklad</span>' : o.manual ? '<span class="tag grey">ruční</span>' : ''}${i.aufs.some(a => a.status === 'draft') ? '<span class="tag">e-mail neodeslán</span>' : ''}${waitTag(i).trim()}${i.manual ? '<span class="tag blue" title="Posunuto ručně — když se objednávka posune sama (potvrzení, svoz…), řídí se zase daty">ručně</span>' : ''}
-      <span class="ojbtns"><button class="archbtn ojmv" title="Přesunout do jiného sloupce">⋯</button>${i.stage === 'delivered' ? '<button class="archbtn ojar" title="Archivovat">📦</button>' : ''}</span></div></article>`;
-}
-function drawOjBoard(el, list) {
-  el.innerHTML = `${ojStockBanner()}
-  ${ojToolbar()}
-  <div class="board oj-board">${OJ_COLS.map(st => {
-    const cards = list.filter(i => i.stage === st).sort((a, b) => String(b.o.order_date).localeCompare(String(a.o.order_date)) || b.o.code.localeCompare(a.o.code));
-    const [lbl, sc] = OJ_STAGE[st];
-    return `<section class="col" data-drop="${st}" style="--c:${OJ_COL_COLOR[sc]}"><div class="col-h">${lbl} <span class="cnt">${cards.length}</span>${st !== 'order' && cards.length ? `<button class="archbtn oj-cp" data-cp="${st}" title="Kopírovat soupis čísel objednávek u dodavatele a referencí">📋 <span class="oj-cpt">Kopírovat soupis</span></button>` : ''}</div>
-      <div class="col-body">${cards.map(ojCard).join('') || '<div class="empty">Přetáhni sem kartu</div>'}</div>
-      ${cards.length > 6 ? `<div class="col-more">↓ dalších ${cards.length - 6} — posuň v sloupci</div>` : ''}</section>`;
-  }).join('')}</div>
-  <p class="muted small" style="margin-top:8px">Kartu přetáhni do dalšího sloupce (nebo „⋯“) — otevře se okno, kam doplníš údaje: při <b>${OJ_STAGE.ordered[0]}</b> číslo objednávky, co a za kolik, při <b>${OJ_STAGE.transit[0]}</b> odhadované datum doručení, při <b>${OJ_STAGE.delivered[0]}</b> kontrolu a případnou reklamaci. Archivované a objednávky bez sledovaných položek jsou v „Seznam“.</p>`;
-  ojBindBar();
-  $$('.ojc', el).forEach(c => {
-    c.onclick = e => { if (e.target.closest('.archbtn')) return; location.hash = orderHref(c.dataset.code); };
-    c.ondragstart = e => { e.dataTransfer.setData('text/plain', c.dataset.code); e.dataTransfer.effectAllowed = 'move'; requestAnimationFrame(() => c.classList.add('dragging')); };
-    c.ondragend = () => c.classList.remove('dragging');
-  });
-  limitCols(el);
-  $$('.oj-cp', el).forEach(b => b.onclick = e => {
-    e.stopPropagation(); const st = b.dataset.cp;
-    const rows = [];
-    for (const i of list.filter(x => x.stage === st)) for (const a of i.aufs) {
-      const ok = st === 'ordered' ? !a.delivered_at && a.status !== 'confirmed' : st === 'transit' ? !a.delivered_at && a.status === 'confirmed' : st === 'delivered' ? !!a.delivered_at && a.delivery_status !== 'issue' : a.delivery_status === 'issue';
-      if (ok) rows.push(ojRowOf(a));
-    }
-    ojCopyRows(rows, `Soupis: ${OJ_STAGE[st][0]}${OJ.curSup ? ' · ' + (ojSup(OJ.curSup) || {}).name : ''}`);
-  });
-  $$('.ojmv', el).forEach(b => b.onclick = async e => {
-    e.stopPropagation(); const code = b.closest('.ojc').dataset.code; const inf = ojInfo(OJ.orders.find(x => x.code === code), OJ.curSup || undefined);
-    const v = await popMenu(b, OJ_COLS.filter(c => c !== inf.stage).map(c => ({ label: '→ ' + OJ_STAGE[c][0], value: c, s: OJ_STAGE[c][1] })));
-    if (v) ojMove(code, v);
-  });
-  $$('.ojar', el).forEach(b => b.onclick = async e => {
-    e.stopPropagation(); const code = b.closest('.ojc').dataset.code;
-    try { check(await sb.from('oj_orders').update({ archived: true, updated_at: nowIso() }).eq('code', code)); OJ.orders.find(x => x.code === code).archived = true; drawOj(); toast('Objednávka je v archivu (najdeš ji v „Seznam → Archiv“)'); } catch (er) { toast(er.message, true); }
-  });
-  $$('.col', el).forEach(col => {
-    let depth = 0;
-    col.ondragenter = e => { e.preventDefault(); depth++; col.classList.add('over'); };
-    col.ondragover = e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; };
-    col.ondragleave = () => { if (--depth <= 0) { depth = 0; col.classList.remove('over'); } };
-    col.ondrop = e => { e.preventDefault(); depth = 0; col.classList.remove('over'); ojMove(e.dataTransfer.getData('text/plain'), col.dataset.drop); };
-  });
-}
 // přetažení karty = skutečná změna stavu objednávky u dodavatele (vždy po jednom dodavateli)
-async function ojMove(code, target) {
-  const o = OJ.orders.find(x => x.code === code); if (!o) return;
-  const sids = OJ.curSup ? [OJ.curSup] : [...new Set(ojInfo(o).sups.map(x => x.id))];
-  if (!sids.length) return toast('Objednávka nemá sledovaného dodavatele — přiřaď ho v detailu.', true);
-  try {
-    let did = false;
-    for (const sid of sids) { const ok = await ojMoveSup(o, sid, target); if (ok === false) break; did = true; }
-    await loadOj(); OJ.moved = did ? code : ''; drawOj(); OJ.moved = '';
-  } catch (e) { toast(e.message, true); }
-}
-const ojStageOf = (o, sid) => ojInfo(o, sid).stage;
-async function ojMoveSup(o, sid, target) {
-  const sup = ojSup(sid); let from = ojStageOf(o, sid);
-  if (from === target) return true;
-  const inf = () => ojInfo(o, sid);
-  const aufsOf = st => inf().aufs.filter(a => st(a));
-  const RK = { order: 1, ordered: 2, transit: 3, delivered: 4, issue: 5 };
-  if (from === 'issue' && target === 'delivered') {
-    const as = aufsOf(a => a.delivery_status === 'issue' && !a.issue_resolved_at);
-    for (const a of as) check(await sb.from('oj_aufs').update({ issue_resolved_at: nowIso(), updated_at: nowIso() }).eq('id', a.id));
-    toast('Reklamace vyřešena'); return true;
-  }
-  // dopředu
-  if (RK[target] > RK[from]) {
-    if (from === 'order') {
-      if (target === 'issue' || target === 'delivered') { toast('Nejdřív zadej objednání.', true); return false; }
-      if (!(await ojOrderedDialog(o, sid))) return false;
-      await loadOj(); from = ojStageOf(o, sid);
-    }
-    if (target === 'ordered') return true;
-    if (from === 'ordered') {
-      if (!(await ojTransitDialog(o, sid, target === 'transit'))) return false;
-      await loadOj(); from = ojStageOf(o, sid);
-    }
-    if (target === 'transit') return true;
-    return await ojDeliveredDialog(o, sid, target === 'issue');
-  }
-  // zpět
-  if (target === 'order') {
-    const as = aufsOf(a => !a.delivered_at && !a.shipment_id);
-    if (!as.length) { toast('Tuhle objednávku už nejde vrátit — je přijatá. Uprav ji v detailu.', true); return false; }
-    if (!(await confirmBox('Zrušit objednání?', `Objednávka u ${sup.name} se smaže a položky se vrátí do „${OJ_STAGE.order[0]}“. E-mail, který už odešel, tím nevezmeš zpět.`, { ok: 'Zrušit objednání', danger: true }))) return false;
-    for (const a of as) check(await sb.from('oj_aufs').delete().eq('id', a.id));
-    toast('Vráceno do „' + OJ_STAGE.order[0] + '“'); return true;
-  }
-  if (from === 'delivered' || from === 'issue') {
-    const as = aufsOf(a => a.delivered_at && !a.shipment_id);
-    if (!as.length) { toast('Zboží je přijaté přes příjem (svoz) — uprav ho tam nebo v detailu objednávky.', true); return false; }
-    for (const a of as) check(await sb.from('oj_aufs').update({ delivered_at: null, delivery_status: '', delivery_note: '', issue_resolved_at: null, updated_at: nowIso() }).eq('id', a.id));
-    from = 'transit';
-    if (target === 'transit') return true;
-  }
-  if (target === 'ordered') { for (const a of aufsOf(x => x.status === 'confirmed' && !x.delivered_at)) check(await sb.from('oj_aufs').update({ status: 'sent', confirmed_at: null, updated_at: nowIso() }).eq('id', a.id)); toast('Vráceno do „' + OJ_STAGE.ordered[0] + '“'); }
-  return true;
-}
-const ojCurSel = cur => `<select data-k="cur" style="width:auto">${['EUR', 'USD', 'CZK'].map(c => `<option ${c === (cur || 'EUR') ? 'selected' : ''}>${c}</option>`).join('')}</select>`;
 // okno „Objednáno“: číslo objednávky, co se objednalo, za kolik
 // Shoptet: do objednávky zapíše číslo objednávky u dodavatele (interní poznámka) a přepne ji do stavu „Čeká na zboží“
-const ojShoptetEligible = (o, sup) => !!o && !o.manual && o.kind !== 'stock' && !!sup && sup.active !== false;
-const ojPushBox = (o, sup, on = true) => ojShoptetEligible(o, sup) ? `<label class="chk" style="display:flex;gap:8px;align-items:flex-start;margin-top:12px"><input type="checkbox" data-k="push" ${on ? 'checked' : ''}> <span>Propsat do Shoptetu: zapsat č. objednávky u dodavatele do poznámky objednávky <b>${esc(o.code)}</b> a přepnout ji do stavu <b>${esc((S.settings.data.ojWaitStatusName || 'Čeká na zboží'))}</b></span></label>` : '';
-async function ojPushRef(o, sup, ref) {
-  if (!ref) return;
-  try {
-    const { data, error } = await sb.functions.invoke('hub-orders', { body: { action: 'supplier_ref', orderCode: o.code, supplier: sup.name, ref, setStatus: true } });
-    if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
-    if (data && data.error) throw new Error(data.error);
-    const bits = [];
-    if (data.remark === 'added') bits.push('poznámka zapsána'); else if (data.remark === 'exists') bits.push('poznámka už tam byla');
-    if (data.status === 'changed') bits.push(`stav → ${data.statusName}`); else if (data.status === 'already') bits.push(`stav už je ${data.statusName}`);
-    const probs = [data.remark === 'failed' && 'Poznámku se nepodařilo zapsat: ' + data.remarkError, (data.status === 'failed' || data.status === 'notfound') && 'Stav se nepodařilo změnit: ' + data.statusError].filter(Boolean);
-    if (data.status === 'changed') { try { await sb.from('oj_orders').update({ shoptet_status: data.statusName, updated_at: nowIso() }).eq('code', o.code); o.shoptet_status = data.statusName; } catch {} }
-    if (probs.length) await modal({ title: 'Shoptet: část se nepovedla', body: `<p>${bits.length ? 'Povedlo se: ' + esc(bits.join(', ')) + '.' : ''}</p><ul class="problems">${probs.map(x => `<li>${esc(x)}</li>`).join('')}</ul><p class="muted small">Vlastní objednávka v aplikaci je uložená. Zkontroluj objednávku ${esc(o.code)} ve Shoptetu a případně dopiš ručně.</p>`, actions: [{ label: 'Rozumím', value: null, cls: 'primary' }] });
-    else toast('Shoptet · ' + o.code + ': ' + bits.join(', '));
-  } catch (e) { toast('Shoptet: ' + e.message, true); }
-}
-async function ojOrderedDialog(o, sid) {
-  const sup = ojSup(sid); const inf = ojInfo(o, sid); const todo = inf.todo;
-  if (!todo.length) { toast('Není co objednávat.', true); return false; }
-  const v = await modal({ title: `Objednáno u ${sup.name}`,
-    body: `<p class="muted small">Objednávka ${esc(o.code)}${o.ref ? ' · ' + esc(o.ref) : ''}. Označ, co jsi objednal (množství jde upravit). <b>Neoznačené položky se označí „neobjednávat“</b> (např. máme skladem).</p>
-      <label>Číslo objednávky u dodavatele (potvrzení)</label><input data-k="n" placeholder="číslo z potvrzení od dodavatele">
-      <label>Co se objednalo</label><div class="ord-list">${todo.map(i => `<div class="ord-row" data-key="${esc(i.key)}"><label class="chk"><input type="checkbox" checked> <b>${esc(i.code)}</b> <span class="muted small">${esc(i.name)}</span></label><input type="number" step="any" min="0" class="ord-q" value="${i.qty}" inputmode="decimal"><span class="muted small">${esc(unitCz(i.unit))}</span></div>`).join('')}</div>
-      <label>Nákupka — hodnota objednávky</label><div style="display:grid;grid-template-columns:1fr 90px;gap:8px"><input data-k="a" inputmode="decimal" placeholder="např. 1500,53">${ojCurSel('EUR')}</div>
-      <label>Zaplaceno dne (nepovinné — když už je zaplaceno / záloha)</label><input type="date" data-k="pd">
-      <label>Poznámka</label><textarea data-k="note" rows="2" placeholder="např. zbytek máme skladem, doprava paletou…">${esc(o.note || '')}</textarea>${ojPushBox(o, sup)}`, focus: '[data-k="n"]',
-    actions: [{ label: 'Zrušit', value: null }, { label: 'Uložit: objednáno', cls: 'primary', value: bd => ({ n: $('[data-k="n"]', bd).value.trim(), a: toNum($('[data-k="a"]', bd).value), cur: $('[data-k="cur"]', bd).value, note: $('textarea[data-k="note"]', bd).value.trim(), pd: $('[data-k="pd"]', bd).value || null, push: !!($('[data-k="push"]', bd) || {}).checked, rows: $$('.ord-row', bd).map(r => ({ key: r.dataset.key, on: $('input[type=checkbox]', r).checked, qty: toNum($('.ord-q', r).value) })) }) }] });
-  if (!v) return false;
-  const chosen = v.rows.filter(r => r.on && r.qty > 0);
-  if (!chosen.length) { toast('Nic jsi neoznačil.', true); return false; }
-  const now = nowIso();
-  const lines = chosen.map(r => { const i = todo.find(x => x.key === r.key); const pr = OJ.products[i.code] || {}; return { key: i.key, ourCode: i.code, code: pr.supplier_code || '', name: pr.supplier_name || '', csName: i.name, qty: r.qty, unit: unitCz(i.unit) }; });
-  const row = check(await sb.from('oj_aufs').insert({ order_code: o.code, supplier_id: sid, status: 'sent', email_to: sup.email || '', subject: '', body: '', lines, sent_at: now, auf_number: v.n, amount_eur: v.a > 0 ? v.a : null, currency: v.cur, note: v.note, paid_at: v.pd, due_at: v.pd ? null : ojDueFromNow(), created_by: S.me.id }).select().single());
-  for (const r of chosen) check(await sb.from('oj_items').update({ auf_id: row.id, decision: 'order', qty: r.qty }).eq('key', r.key));
-  for (const r of v.rows.filter(x => !x.on)) check(await sb.from('oj_items').update({ decision: 'skip' }).eq('key', r.key));
-  if (v.note && v.note !== o.note) { check(await sb.from('oj_orders').update({ note: v.note, updated_at: now }).eq('code', o.code)); o.note = v.note; }
-  toast(`Objednáno u ${sup.name}`, { action: { label: 'Napsat e-mail', fn: () => ojAufMail(row.id) } });
-  if (v.push && v.n) await ojPushRef(o, sup, v.n);
-  return true;
-}
 // okno „Na cestě“: odhadované datum doručení (+ číslo potvrzení)
-async function ojTransitDialog(o, sid, final) {
-  const sup = ojSup(sid); const as = ojInfo(o, sid).aufs.filter(a => !a.delivered_at && a.status !== 'confirmed');
-  if (!as.length) return true;
-  const v = await modal({ title: `Na cestě od ${sup.name}`,
-    body: `<p class="muted small">Dodavatel zboží potvrdil / odeslal. Doplň odhadované datum doručení — uvidíš ho v přehledu „Na cestě“.</p>
-      ${as.map(a => `<div class="ord-aufrow" data-id="${a.id}" style="margin:10px 0;padding:10px;border:1px solid var(--line);border-radius:12px"><div class="small muted">${a.lines.map(l => `${esc(l.code || l.ourCode)} · ${fmtQ(l.qty)} ${esc(l.unit)}`).join(' | ')}</div>
-        <label>Číslo objednávky u dodavatele</label><input data-k="n" value="${esc(a.auf_number)}" placeholder="číslo potvrzení od dodavatele">
-        <label>Odhadované datum doručení</label><input type="date" data-k="e" value="${esc(a.expected_at || '')}"></div>`).join('')}${ojPushBox(o, sup)}`, focus: '[data-k="e"]',
-    actions: [{ label: 'Zrušit', value: null }, { label: 'Uložit: na cestě', cls: 'primary', value: bd => ({ push: !!($('[data-k="push"]', bd) || {}).checked, rows: $$('.ord-aufrow', bd).map(r => ({ id: r.dataset.id, n: $('[data-k="n"]', r).value.trim(), e: $('[data-k="e"]', r).value || null })) }) }] });
-  if (!v) return false;
-  const now = nowIso();
-  for (const r of v.rows) check(await sb.from('oj_aufs').update({ auf_number: r.n, expected_at: r.e, status: 'confirmed', confirmed_at: now, updated_at: now }).eq('id', r.id));
-  if (final) toast('Označeno jako na cestě');
-  if (v.push) for (const r of v.rows) { const prev = as.find(x => x.id === r.id); if (r.n) await ojPushRef(o, sup, r.n); }
-  return true;
-}
 // okno „Doručeno“: v pořádku / reklamace / zkontrolovat a naskladnit
-async function ojDeliveredDialog(o, sid, issueFirst) {
-  const sup = ojSup(sid); const as = ojInfo(o, sid).aufs.filter(a => !a.delivered_at || (a.delivery_status === 'issue' && !a.issue_resolved_at));
-  if (!as.length) return true;
-  const v = await modal({ title: `Doručeno od ${sup.name}`,
-    body: `<p class="muted small">Co přesně dorazilo? Vyber, jak to dopadlo.</p>
-      <div class="seg" id="dlvSeg" style="width:100%"><button data-k="ok" class="${issueFirst ? '' : 'on'}" style="flex:1">Doručeno v pořádku</button><button data-k="issue" class="${issueFirst ? 'on' : ''}" style="flex:1">Reklamace</button></div>
-      <label>Poznámka (u reklamace: co je špatně)</label><textarea data-k="note" rows="3" placeholder="např. chybí 2 balení, poškozená paleta…"></textarea>
-      <p class="muted small" style="margin-top:10px">Chceš zboží rovnou <b>zkontrolovat po kusech a naskladnit do Shoptetu</b>? Použij poslední tlačítko.</p>`, focus: '[data-k="note"]',
-    actions: [{ label: 'Zrušit', value: null }, { label: 'Uložit', value: bd => ({ mode: $('#dlvSeg .on', bd).dataset.k, note: $('textarea[data-k="note"]', bd).value.trim(), check: false }) }, { label: 'Zkontrolovat a naskladnit ›', cls: 'primary', value: bd => ({ mode: 'ok', note: $('textarea[data-k="note"]', bd).value.trim(), check: true }) }] });
-  if (!v) return false;
-  const now = nowIso();
-  if (v.check) { await ojReceiveAuf(as.map(a => a.id)); return false; }
-  for (const a of as) check(await sb.from('oj_aufs').update({ delivery_status: v.mode, delivery_note: v.note, delivered_at: a.delivered_at || now, issue_resolved_at: null, updated_at: now }).eq('id', a.id));
-  toast(v.mode === 'issue' ? 'Označeno jako reklamace' : 'Označeno jako doručeno');
-  return true;
-}
-document.addEventListener('click', e => { const b = e.target.closest('#dlvSeg button'); if (b) $$('#dlvSeg button').forEach(x => x.classList.toggle('on', x === b)); });
 // e-mail k už vytvořenému objednání
 async function ojAufMail(aufId) {
   await loadOj(); const a = OJ.aufs.find(x => x.id === aufId); if (!a) return; const sup = ojSup(a.supplier_id); const o = OJ.orders.find(x => x.code === a.order_code);
@@ -4212,125 +3990,6 @@ async function ojMailDialog({ order, sup, mail, auf }) {
 // =====================================================================
 // detail objednávky: položky → dodavatel → e-mail s referencí → AUF
 // =====================================================================
-async function renderOjOrder(code) {
-  shell('orders', `<div class="topbar"><h1>Objednávka</h1></div><div class="panel panel-b"><div class="sk" style="height:260px"></div></div>`);
-  try { await Promise.all([loadSettings(), loadOj(), loadProducts()]); } catch (e) { $('#main').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-  const order = () => OJ.orders.find(o => o.code === code);
-  if (!order()) { $('#main').innerHTML = `<div class="panel empty-big"><div class="ill">🤷</div><h3>Objednávka ${esc(code)} nenalezena</h3><button class="btn primary" onclick="location.hash='#/objednavky'">Zpět</button></div>`; return; }
-  const reload = async () => { await loadOj(); draw(); };
-  const main = $('#main');
-  main.innerHTML = `<div class="topbar"><a class="btn" href="#/objednavky">← Objednávky</a><h1 id="oTitle" style="margin:0"></h1><span id="oBadge"></span><span class="grow"></span><button class="btn" id="oArch"></button></div><div id="oBody"></div>
-    <section class="panel oj-cm" id="oCm"><div class="panel-h">💬 Komentáře</div><div class="panel-b"><div id="oCmList" class="cms"></div>
-      <div class="cm-new"><textarea id="oCmNew" rows="2" placeholder="Napiš komentář… (Ctrl+Enter odešle)"></textarea><button class="btn primary" id="oCmPost">Přidat komentář</button></div></div></section>`;
-  $('#oCmPost').onclick = () => sendOjComment();
-  $('#oCmNew').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendOjComment(); };
-  main.classList.remove('enter'); void main.offsetWidth; main.classList.add('enter');
-
-  function draw() {
-    const o = order(); if (!o) return; const inf = ojInfo(o);
-    $('#oTitle').textContent = o.code; $('#oBadge').innerHTML = `<span class="st" data-s="${OJ_STAGE[inf.stage][1]}">${OJ_STAGE[inf.stage][0]}</span>`;
-    $('#oArch').textContent = o.archived ? 'Vrátit z archivu' : 'Archivovat';
-    $('#oArch').onclick = async () => { try { check(await sb.from('oj_orders').update({ archived: !o.archived, updated_at: nowIso() }).eq('code', code)); await reload(); } catch (e) { toast(e.message, true); } };
-    // položky seskupené podle dodavatele
-    const grp = new Map();
-    for (const it of inf.items) { const sid = (OJ.products[it.code] || {}).supplier_id || ''; if (!grp.has(sid)) grp.set(sid, []); grp.get(sid).push(it); }
-    const order_ = [...grp.keys()].sort((a, b) => (a === '') - (b === ''));
-    $('#oBody').innerHTML = `
-      <div class="panel panel-b" style="margin-bottom:14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px">
-        <div><label>Datum</label><div>${esc(String(o.order_date).slice(0, 10)) || '—'}</div></div>${o.kind === 'stock' ? '<div><label>Druh</label><div><span class="tag blue">na sklad</span> vlastní objednávka</div></div>' : `<div><label>Zákazník</label><div>${esc(o.customer) || '—'}</div></div>`}
-        <div><label>Stav ve Shoptetu</label><div>${esc(o.shoptet_status) || (o.manual ? 'ruční objednávka' : '—')}</div></div>
-        <div><label>Číslo nabídky / reference</label><input id="oRef" value="${esc(o.ref || '')}" placeholder="např. 26900021 nebo jméno zákazníka"></div>
-        <div style="grid-column:1/-1"><label>Poznámka</label><input id="oNote" value="${esc(o.note)}" placeholder="např. objednáno jen 18 balení, zbytek máme skladem"></div></div>
-      ${order_.map(sid => { const s = ojSup(sid); const its = grp.get(sid); const todo = its.filter(i => !ojItemSkipped(i) && !i.auf_id);
-        return `<div class="panel" style="margin-bottom:14px;overflow-x:auto"><div style="display:flex;gap:10px;align-items:center;padding:12px 14px;flex-wrap:wrap"><b style="font-size:15px">${s ? ojSupLabel(s) : '⚠ Bez dodavatele'}</b><span class="grow"></span>
-          ${s && todo.length ? `<button class="btn primary sm" data-mail="${sid}">✉ Objednat u dodavatele (${todo.length})</button>` : ''}</div>
-          <table class="list"><thead><tr><th>Kód</th><th>Produkt</th><th class="r">Množství</th><th style="width:170px">Dodavatel</th><th>Stav</th><th></th></tr></thead><tbody>
-          ${its.map(i => { const skip = ojItemSkipped(i); const a = OJ.aufs.find(x => x.id === i.auf_id);
-            return `<tr class="${skip ? 'muted' : ''}"><td class="nowrap"><b>${esc(i.code)}</b></td><td>${esc(i.name)}</td>
-              <td class="r nowrap">${i.auf_id ? `<b>${fmtQ(i.qty)}</b>` : `<input type="number" step="any" min="0" data-qty="${esc(i.key)}" value="${i.qty}" style="width:90px;text-align:right">`} ${esc(unitCz(i.unit))}</td>
-              <td><select data-sup="${esc(i.code)}" ${i.auf_id ? 'disabled' : ''}>${supOptions((OJ.products[i.code] || {}).supplier_id)}</select></td>
-              <td>${a ? `${aufBadge(a)}${a.auf_number ? ' <span class="small muted">' + esc(a.auf_number) + '</span>' : ''}` : skip ? '<span class="tag grey">neobjednává se</span>' : !ojRelevant(i) ? '<span class="tag grey" title="Dodavatel není sledován — Nastavení → Objednávky">ignorováno</span>' : '<span class="tag">k objednání</span>'}</td>
-              <td class="nowrap">${i.auf_id ? '' : `<button class="btn sm" data-skip="${esc(i.key)}" data-to="${skip ? 'order' : 'skip'}">${skip ? 'Objednávat' : 'Neobjednávat'}</button>${i.manual ? ` <button class="btn sm" data-del="${esc(i.key)}">✕</button>` : ''}`}</td></tr>`; }).join('')}
-          </tbody></table></div>`; }).join('') || '<div class="panel panel-b muted">Objednávka zatím nemá žádné položky.</div>'}
-      <div style="margin-bottom:14px"><button class="btn" id="oAdd">＋ Přidat položku ručně</button></div>
-      ${inf.aufs.length ? `<h3 style="margin:18px 0 8px">Objednávky u dodavatele (potvrzení)</h3>` : ''}
-      ${inf.aufs.map(a => { const s = ojSup(a.supplier_id); const sh = OJ.shipments.find(x => x.id === a.shipment_id);
-        return `<div class="panel panel-b" style="margin-bottom:12px" data-auf="${a.id}"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b>${ojSupLabel(s)}</b>${aufBadge(a)}
-          ${a.auf_number ? `<b>${esc(a.auf_number)}</b>` : ''}${a.amount_eur != null ? `<span>${fmtAmt(a)}</span>` : ''}${a.expected_at && !a.delivered_at ? `<span class="tag ${a.expected_at < ymd(new Date()) ? 'late' : 'blue'}" title="Očekávané dodání">📅 ${czDate(a.expected_at)}</span>` : ''}${sh ? `<a class="tag blue" href="#/svoz/${sh.id}">${esc(sh.reference || 'svoz')}</a>` : ''}${sh && sh.status === 'arrived' ? `<a class="btn sm primary" href="#/svoz/${sh.id}">📥 Naskladnit svoz</a>` : ''}
-          ${a.delivery_status === 'issue' ? `<span class="tag" style="background:var(--s-rejected-bg,#fdd);color:var(--s-rejected,#c00)">${a.issue_resolved_at ? 'reklamace vyřešena' : 'reklamace'}</span>` : a.delivered_at ? '<span class="tag blue">doručeno</span>' : ''}<span class="grow"></span>
-          ${a.status !== 'draft' ? ojPayTag(a) : ''}<button class="btn sm" data-amail="${a.id}">✉ E-mail</button>
-          ${a.status !== 'draft' ? `<button class="btn sm ${a.paid_at ? '' : 'primary'}" data-pay="${a.id}">💶 ${a.paid_at ? 'Platba' : 'Označit zaplaceno'}</button>` : ''}
-          ${a.status === 'draft' ? `<button class="btn sm primary" data-asent="${a.id}">Označit jako odesláno</button>` : ''}${a.status === 'confirmed' && !a.shipment_id ? `<button class="btn sm primary" data-recv="${a.id}" title="Zboží dorazilo — zkontrolovat a naskladnit">📥 Přijmout zboží</button><button class="btn sm" data-aun="${a.id}" title="Vrátit na „Čeká na potvrzení“">↩ Zrušit potvrzení</button>` : ''}${a.delivery_status === 'issue' && !a.issue_resolved_at ? `<button class="btn sm" data-resolve="${a.id}">✓ Reklamace vyřešena</button>` : ''}${a.auf_number && ojShoptetEligible(order(), ojSup(a.supplier_id)) ? `<button class="btn sm" data-repush="${a.id}" title="Znovu zapsat č. objednávky do Shoptetu a přepnout stav">↻ Do Shoptetu</button>` : ''}
-          ${a.status === 'sent' ? `<button class="btn sm primary" data-conf="${a.id}">Zadat č. objednávky u dodavatele</button>` : ''}${a.status === 'confirmed' && !a.shipment_id ? `<button class="btn sm" data-conf="${a.id}">Upravit potvrzení</button>` : ''}
-          ${!a.shipment_id ? `<button class="btn sm danger" data-adel="${a.id}">Smazat</button>` : ''}</div>
-          <div class="small muted" style="margin-top:6px">${a.lines.map(l => `${esc(l.code)} · ${fmtQ(l.qty)} ${esc(unitCz(l.unit))}`).join(' &nbsp;|&nbsp; ')}${a.sent_at ? ' &nbsp;·&nbsp; odesláno ' + czDate(a.sent_at) : ''}</div></div>`; }).join('')}`;
-    bind(inf);
-    drawOjComments();
-  }
-  function drawOjComments() {
-    const box = $('#oCm'); if (!box) return;
-    const list = OJ.comments.filter(c => c.order_code === code);
-    $('#oCmList').innerHTML = list.length ? list.map(cm => `<div class="cm ${cm.author === S.me.id ? 'mine' : ''}">
-      <span class="av" title="${esc(userName(cm.author))}">${initials(cm.author)}</span>
-      <div class="bub"><div class="h"><b>${esc(userName(cm.author) || 'neznámý')}</b><span title="${esc(czDateTime(cm.created_at))}">${esc(czDateTime(cm.created_at))} · ${ago(cm.created_at)}</span>
-      ${cm.author === S.me.id || S.me.role === 'admin' ? `<button class="x" data-cid="${cm.id}" title="Smazat komentář">✕</button>` : ''}</div>
-      <p>${esc(cm.text)}</p></div></div>`).join('') : '<div class="muted small">Zatím žádné komentáře. Pište sem, co se k objednávce děje — vidí to všichni a je u toho jméno autora.</div>';
-    $$('[data-cid]', box).forEach(b => b.onclick = async () => {
-      if (!(await confirmBox('Smazat komentář?', 'Komentář se nevratně odstraní.', { ok: 'Smazat', danger: true }))) return;
-      try { check(await sb.from('oj_order_comments').delete().eq('id', b.dataset.cid)); OJ.comments = OJ.comments.filter(x => x.id !== b.dataset.cid); drawOjComments(); } catch (e) { toast(e.message, true); }
-    });
-  }
-  async function sendOjComment() {
-    const ta = $('#oCmNew'); const text = ta.value.trim(); if (!text) return;
-    const btn = $('#oCmPost'); btn.disabled = true;
-    try {
-      const row = check(await sb.from('oj_order_comments').insert({ order_code: code, author: S.me.id, text }).select().single());
-      OJ.comments.push(row); ta.value = ''; drawOjComments();
-    } catch (e) { toast(e.message, true); }
-    btn.disabled = false; ta.focus();
-  }
-  function bind(inf) {
-    const body = $('#oBody');
-    $('#oRef').onchange = async e => { try { check(await sb.from('oj_orders').update({ ref: e.target.value.trim(), updated_at: nowIso() }).eq('code', code)); order().ref = e.target.value.trim(); toast('Uloženo'); } catch (er) { toast(er.message, true); } };
-    $('#oNote').onchange = async e => { try { check(await sb.from('oj_orders').update({ note: e.target.value, updated_at: nowIso() }).eq('code', code)); toast('Uloženo'); } catch (er) { toast(er.message, true); } };
-    $$('[data-sup]', body).forEach(s => s.onchange = async () => { try { check(await sb.from('oj_products').update({ supplier_id: s.value || null, updated_at: nowIso() }).eq('code', s.dataset.sup)); await reload(); toast('Dodavatel uložen — platí pro tento produkt i příště'); } catch (e) { toast(e.message, true); } });
-    $$('[data-qty]', body).forEach(i => i.onchange = async () => { const v = toNum(i.value); if (!(v > 0)) return; try { check(await sb.from('oj_items').update({ qty: v }).eq('key', i.dataset.qty)); await reload(); } catch (e) { toast(e.message, true); } });
-    $$('[data-skip]', body).forEach(b => b.onclick = async () => { try { check(await sb.from('oj_items').update({ decision: b.dataset.to }).eq('key', b.dataset.skip)); await reload(); } catch (e) { toast(e.message, true); } });
-    $$('[data-del]', body).forEach(b => b.onclick = async () => { if (!(await confirmBox('Smazat položku?', 'Ručně přidaná položka se odstraní.', { ok: 'Smazat', danger: true }))) return; try { check(await sb.from('oj_items').delete().eq('key', b.dataset.del)); await reload(); } catch (e) { toast(e.message, true); } });
-    $('#oAdd').onclick = () => ojPickProducts(code, reload);
-    $$('[data-mail]', body).forEach(b => b.onclick = () => ojOrderMail(code, b.dataset.mail, reload));
-    $$('[data-pay]', body).forEach(b => b.onclick = async () => { try { if (await ojPayDialog(b.dataset.pay)) await reload(); } catch (e) { toast(e.message, true); } });
-    $$('[data-amail]', body).forEach(b => b.onclick = async () => {
-      const a = OJ.aufs.find(x => x.id === b.dataset.amail); const s = ojSup(a.supplier_id);
-      const v = await ojMailDialog({ order: order(), sup: s || { name: '—', country: 'DE' }, mail: { to: a.email_to, subject: a.subject, body: a.body }, auf: a });
-      if (!v) return;
-      try { check(await sb.from('oj_aufs').update({ email_to: v.to, subject: v.subject, body: v.body, ...(v.sent && a.status === 'draft' ? { status: 'sent', sent_at: nowIso() } : {}), updated_at: nowIso() }).eq('id', a.id)); await reload(); } catch (e) { toast(e.message, true); }
-    });
-    $$('[data-conf]', body).forEach(b => b.onclick = async () => {
-      const a = OJ.aufs.find(x => x.id === b.dataset.conf);
-      const v = await modal({ title: 'Potvrzení od dodavatele', body: `<p class="muted small">Doplň číslo objednávky u dodavatele (z potvrzení) a částku z dokladu.</p><label>Číslo objednávky u dodavatele</label><input data-k="n" value="${esc(a.auf_number)}" placeholder="číslo z potvrzení"><label>Částka v EUR</label><input data-k="a" value="${a.amount_eur ?? ''}" placeholder="např. 1500,53"><label>Očekávané dodání (nepovinné — uvidíš to v přehledu „Na cestě“)</label><input type="date" data-k="e" value="${esc(a.expected_at || '')}">${ojPushBox(order(), ojSup(a.supplier_id), !a.auf_number)}`, focus: '[data-k="n"]',
-        actions: [{ label: 'Zrušit', value: null }, { label: 'Uložit potvrzení', cls: 'primary', value: bd => ({ n: $('[data-k="n"]', bd).value.trim(), a: toNum($('[data-k="a"]', bd).value), e: $('[data-k="e"]', bd).value || null, push: !!($('[data-k="push"]', bd) || {}).checked }) }] });
-      if (!v) return; if (!v.n) return toast('Doplň číslo objednávky u dodavatele', true);
-      try { check(await sb.from('oj_aufs').update({ auf_number: v.n, amount_eur: v.a > 0 ? v.a : null, expected_at: v.e, status: 'confirmed', confirmed_at: a.confirmed_at || nowIso(), updated_at: nowIso() }).eq('id', a.id)); await reload(); toast('Potvrzení uloženo'); if (v.push) await ojPushRef(order(), ojSup(a.supplier_id), v.n); } catch (e) { toast(e.message, true); }
-    });
-    $$('[data-asent]', body).forEach(b => b.onclick = async () => {
-      if (!(await confirmBox('Označit jako odesláno?', 'E-mail dodavateli jsi odeslal(a). Objednávka pak čeká na potvrzení od dodavatele.', { ok: 'Odesláno' }))) return;
-      try { check(await sb.from('oj_aufs').update({ status: 'sent', sent_at: nowIso(), updated_at: nowIso() }).eq('id', b.dataset.asent)); await reload(); toast('Označeno jako odesláno — čeká se na potvrzení'); } catch (e) { toast(e.message, true); }
-    });
-    $$('[data-aun]', body).forEach(b => b.onclick = async () => {
-      try { check(await sb.from('oj_aufs').update({ status: 'sent', confirmed_at: null, updated_at: nowIso() }).eq('id', b.dataset.aun)); await reload(); toast('Vráceno na „Čeká na potvrzení“'); } catch (e) { toast(e.message, true); }
-    });
-    $$('[data-recv]', body).forEach(b => b.onclick = () => ojReceiveAuf(b.dataset.recv));
-    $$('[data-repush]', body).forEach(b => b.onclick = async () => { const a = OJ.aufs.find(x => x.id === b.dataset.repush); b.disabled = true; await ojPushRef(order(), ojSup(a.supplier_id), a.auf_number); await reload(); });
-    $$('[data-resolve]', body).forEach(b => b.onclick = async () => { try { check(await sb.from('oj_aufs').update({ issue_resolved_at: nowIso(), updated_at: nowIso() }).eq('id', b.dataset.resolve)); await reload(); toast('Reklamace vyřešena'); } catch (e) { toast(e.message, true); } });
-    $$('[data-adel]', body).forEach(b => b.onclick = async () => {
-      if (!(await confirmBox('Smazat objednávku u dodavatele?', 'Položky se vrátí do „Objednat“. E-mail, který už odešel, tím nevezmeš zpět.', { ok: 'Smazat', danger: true }))) return;
-      try { check(await sb.from('oj_aufs').delete().eq('id', b.dataset.adel)); await reload(); } catch (e) { toast(e.message, true); }
-    });
-  }
-  draw();
-}
-// okno „Přidat zboží“: hledání v katalogu e-shopu, množství, přidání víc položek najednou
 async function ojPickProducts(code, reload) {
   const prods = S.products || [];
   let added = 0;
@@ -4364,57 +4023,10 @@ async function ojPickProducts(code, reload) {
   await done;
   if (added) { await reload(); }
 }
-async function ojOrderMail(code, sid, reload) {
-  const o = OJ.orders.find(x => x.code === code); const sup = ojSup(sid); const inf = ojInfo(o);
-  const todo = inf.items.filter(i => !ojItemSkipped(i) && !i.auf_id && (OJ.products[i.code] || {}).supplier_id === sid);
-  if (!todo.length) return toast('Není co objednávat.', true);
-  if (!(await ojFillMissing(todo, sup))) return;
-  const lines = todo.map(i => { const pr = OJ.products[i.code] || {}; return { key: i.key, ourCode: i.code, code: pr.supplier_code || '', name: pr.supplier_name || '', csName: i.name, qty: Number(i.qty), unit: unitCz(i.unit) }; });
-  const v = await ojMailDialog({ order: o, sup, mail: ojBuildMail(o, sup, lines), auf: null });
-  if (!v) return;
-  try {
-    const row = check(await sb.from('oj_aufs').insert({ order_code: code, supplier_id: sid, status: v.sent ? 'sent' : 'draft', email_to: v.to, subject: v.subject, body: v.body, lines, sent_at: v.sent ? nowIso() : null, created_by: S.me.id }).select().single());
-    check(await sb.from('oj_items').update({ auf_id: row.id, decision: 'order' }).in('key', lines.map(l => l.key)));
-    await reload(); toast(v.sent ? 'Označeno jako odesláno — čeká se na potvrzení' : 'Uloženo jako koncept');
-  } catch (e) { toast(e.message, true); }
-}
-
 // ---------- záložka AUFy ----------
-function drawOjAufs() {
-  const el = $('#ojBody'); const AU = OJ.curSup ? OJ.aufs.filter(a => a.supplier_id === OJ.curSup) : OJ.aufs;
-  if (!AU.length) { el.innerHTML = '<div class="panel empty-big"><div class="ill">✉</div><h3>Zatím žádná potvrzení</h3><p>Potvrzení vznikne, když v detailu objednávky zadáš objednání u dodavatele.</p></div>'; return; }
-  const F = [['', 'Vše', () => true], ['draft', 'Koncept', a => a.status === 'draft'], ['sent', 'Čeká na potvrzení', a => a.status === 'sent'], ['free', 'Bez svozu', a => a.status === 'confirmed' && !a.shipment_id], ['ship', 'Ve svozu', a => !!a.shipment_id], ['unpaid', 'K zaplacení', a => a.status !== 'draft' && !a.paid_at], ['paid', 'Zaplaceno', a => !!a.paid_at]];
-  el.innerHTML = `<div class="topbar" style="margin:0 0 12px;gap:10px"><div class="search grow" style="max-width:480px"><span class="ic">⌕</span><input id="ojaq" placeholder="Hledat č. obj. u dodavatele, objednávku, dodavatele, kód…" value="${esc(OJ.aq)}"></div>
-    <button class="btn sm" id="ojaCopy" title="Zkopírovat soupis čísel objednávek u dodavatele a referencí">📋 Kopírovat soupis</button><div class="chips" id="ojaf">${F.map(([k, l, fn]) => `<button class="chip ${OJ.af === k ? 'on' : ''}" data-f="${k}">${l} <span class="tag grey">${AU.filter(fn).length}</span></button>`).join('')}</div></div><div id="ojAl"></div>`;
-  const draw = () => {
-    const q = fold(OJ.aq).trim(); const fn = F.find(x => x[0] === OJ.af)[2];
-    const list = AU.filter(fn).filter(a => !q || fold([a.auf_number, a.order_code, (ojSup(a.supplier_id) || {}).name, ...a.lines.map(l => l.code + ' ' + l.ourCode + ' ' + (l.csName || l.name || ''))].join(' ')).includes(q))
-      .sort((x, y) => (x.status === 'confirmed') - (y.status === 'confirmed') || String(y.created_at).localeCompare(x.created_at));
-    OJ._aufList = list;
-    $('#ojAl').innerHTML = list.length ? `<div class="panel" style="overflow-x:auto"><table class="list"><thead><tr><th>Č. obj. u dodavatele</th><th>Dodavatel</th><th>Objednávka</th><th>Položek</th><th>Odesláno</th><th>Očekáváno</th><th class="r">Částka</th><th>Platba</th><th>Stav</th><th>Svoz</th></tr></thead><tbody>
-    ${list.map(a => { const sh = OJ.shipments.find(x => x.id === a.shipment_id); return `<tr class="click" data-o="${esc(a.order_code)}"><td><b>${a.auf_number ? highlight(a.auf_number, OJ.aq) : '<span class="muted">čeká na číslo</span>'}</b></td><td>${ojSupLabel(ojSup(a.supplier_id))}</td><td><u>${highlight(a.order_code, OJ.aq)}</u></td><td>${a.lines.length}</td><td class="nowrap">${a.sent_at ? czDate(a.sent_at) : '—'}</td><td class="nowrap">${a.expected_at ? czDate(a.expected_at) : '—'}</td><td class="r nowrap">${fmtAmt(a)}</td><td class="nowrap">${a.status !== 'draft' ? ojPayTag(a) + ` <button class="btn sm" data-pay="${a.id}" title="Platba">💶</button>` : '—'}</td><td>${aufBadge(a)}</td><td>${sh ? esc(sh.reference || 'svoz') : '—'}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="panel empty-big"><div class="ill">🔍</div><h3>Nic nenalezeno</h3></div>';
-    $$('#ojAl tr.click').forEach(r => r.onclick = e => { if (e.target.closest('[data-pay]')) return; location.hash = orderHref(r.dataset.o); });
-    $$('#ojAl [data-pay]').forEach(b => b.onclick = async e => { e.stopPropagation(); try { if (await ojPayDialog(b.dataset.pay)) { await loadOj(); drawOj(); } } catch (er) { toast(er.message, true); } });
-  };
-  $('#ojaq').oninput = e => { OJ.aq = e.target.value; draw(); };
-  $('#ojaCopy').onclick = () => ojCopyRows((OJ._aufList || []).map(ojRowOf), 'Soupis: ' + ((F.find(x => x[0] === OJ.af) || [])[1] || 'Vše'));
-  $$('#ojaf .chip').forEach(c => c.onclick = () => { OJ.af = c.dataset.f; drawOjAufs(); });
-  draw();
-}
-
 // =====================================================================
 // svozy
 // =====================================================================
-function drawOjShipments() {
-  const el = $('#ojBody'); const free = OJ.aufs.filter(a => a.status === 'confirmed' && !a.shipment_id && (!OJ.curSup || a.supplier_id === OJ.curSup));
-  const rows = OJ.shipments.map(s => { const as = OJ.aufs.filter(a => a.shipment_id === s.id); return { s, as, total: as.reduce((x, a) => x + Number(a.amount_eur || 0), 0) }; }).filter(r => !OJ.curSup || r.as.some(a => a.supplier_id === OJ.curSup));
-  el.innerHTML = `<div style="margin-bottom:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="btn primary" id="shNew">＋ Nový svoz</button><span class="muted small">${free.length ? `${free.length} potvrzených objednávek čeká na zařazení do svozu` : 'všechny potvrzené objednávky jsou ve svozu'}</span></div>
-  ${rows.length ? `<div class="panel" style="overflow-x:auto"><table class="list"><thead><tr><th>Svoz</th><th>Dodavatel / poznámka</th><th>Objednávek</th><th class="r">Celkem</th><th>Stav</th><th>Doručeno</th><th></th></tr></thead><tbody>
-  ${rows.map(({ s, as, total }) => `<tr class="click" data-id="${s.id}"><td><b>${esc(s.reference || s.title)}</b></td><td>${esc(s.note) || '—'}</td><td>${as.length}</td><td class="r nowrap">${fmtEur(total)}</td><td>${shipBadge(s.status)}</td><td class="nowrap">${s.delivered_at ? czDate(s.delivered_at) : '—'}</td><td class="nowrap">${s.status === 'arrived' && s.lines.some(l => !l.stocked && !l.skip) ? '<span class="btn sm primary">📥 Naskladnit</span>' : ''}</td></tr>`).join('')}</tbody></table></div>`
-  : `<div class="panel empty-big"><div class="ill">🚛</div><h3>Zatím žádný svoz</h3><p>Svoz je sběrná doprava od dodavatele. Zařadíš do něj objednávky, které dodavatel potvrdil.</p></div>`}`;
-  $('#shNew').onclick = ojNewShipment;
-  $$('tr.click', el).forEach(r => r.onclick = () => { location.hash = '#/svoz/' + r.dataset.id; });
-}
 const nextRef = () => { const y = new Date().getFullYear(); const nums = OJ.shipments.map(s => (String(s.reference).match(new RegExp('^SV-' + y + '-(\\d+)$')) || [])[1]).filter(Boolean).map(Number); return `SV-${y}-${String((nums.length ? Math.max(...nums) : 0) + 1).padStart(3, '0')}`; };
 const aufPick = list => list.length ? list.map(a => `<label class="chk" style="display:flex;gap:8px;align-items:center;margin:4px 0"><input type="checkbox" value="${a.id}"><span><b>${esc(a.auf_number)}</b> · ${esc((ojSup(a.supplier_id) || {}).name || '')} · obj. ${esc(a.order_code)} · ${fmtAmt(a)}</span></label>`).join('') : '<p class="muted">Žádná potvrzená objednávka bez svozu. Nejdřív v detailu objednávky zadej číslo objednávky u dodavatele.</p>';
 function ojLinesFor(shId, existing = []) {
@@ -4425,35 +4037,7 @@ function ojLinesFor(shId, existing = []) {
   }
   return out;
 }
-async function ojNewShipment() {
-  const free = OJ.aufs.filter(a => a.status === 'confirmed' && !a.shipment_id && (!OJ.curSup || a.supplier_id === OJ.curSup));
-  const v = await modal({ title: 'Nový svoz', body: `<label>Označení svozu</label><input data-k="ref" value="${nextRef()}"><label>Poznámka (dodavatel, spedice…)</label><input data-k="note" value="${OJ.curSup ? esc((ojSup(OJ.curSup) || {}).name || '') : ''}" placeholder="např. MEFO"><label>Které objednávky pojedou ve svozu</label><div style="max-height:260px;overflow:auto" id="pickBox">${aufPick(free)}</div>`, focus: '[data-k="ref"]',
-    actions: [{ label: 'Zrušit', value: null }, { label: 'Vytvořit svoz', cls: 'primary', value: bd => ({ ref: $('[data-k="ref"]', bd).value.trim(), note: $('[data-k="note"]', bd).value.trim(), ids: $$('#pickBox input:checked', bd).map(x => x.value) }) }] });
-  if (!v) return; if (!v.ref) return toast('Doplň označení svozu', true);
-  try {
-    const row = check(await sb.from('oj_shipments').insert({ reference: v.ref, title: v.ref, note: v.note, status: 'transit', created_by: S.me.id }).select().single());
-    if (v.ids.length) check(await sb.from('oj_aufs').update({ shipment_id: row.id, updated_at: nowIso() }).in('id', v.ids));
-    await loadOj(); check(await sb.from('oj_shipments').update({ lines: ojLinesFor(row.id) }).eq('id', row.id));
-    location.hash = '#/svoz/' + row.id;
-  } catch (e) { toast(/duplicate|unique/i.test(e.message) ? 'Takové označení už existuje.' : e.message, true); }
-}
-
 // zboží od dodavatele dorazilo přímo (bez sběrné dopravy): vytvoří příjem (svoz), označí doručeno a otevře kontrolu počtů + naskladnění
-async function ojReceiveAuf(ids) {
-  ids = [].concat(ids); const aufId = ids[0];
-  const a = OJ.aufs.find(x => x.id === aufId); if (!a) return;
-  const sup = ojSup(a.supplier_id);
-  const ok = await confirmBox('Zboží dorazilo?', `Obj. u dodavatele ${a.auf_number || ''} · ${sup ? sup.name : ''} · objednávka ${a.order_code}. Otevřu kontrolu počtů, kde potvrdíš, co přesně přišlo, případně označíš reklamaci, a pak zboží naskladníš do Shoptetu.`, { ok: 'Ano, otevřít kontrolu' });
-  if (!ok) return;
-  try {
-    const ref = nextRef(); const now = nowIso();
-    const row = check(await sb.from('oj_shipments').insert({ reference: ref, title: ref, note: [sup && sup.name, a.order_code].filter(Boolean).join(' · '), status: 'arrived', delivered_at: now, created_by: S.me.id }).select().single());
-    check(await sb.from('oj_aufs').update({ shipment_id: row.id, delivery_status: 'ok', delivered_at: now, updated_at: now }).in('id', ids));
-    await loadOj(); check(await sb.from('oj_shipments').update({ lines: ojLinesFor(row.id) }).eq('id', row.id));
-    location.hash = '#/svoz/' + row.id;
-  } catch (e) { toast(e.message, true); }
-}
-
 async function renderShipment(id) {
   shell('orders', `<div class="topbar"><h1>Svoz</h1></div><div class="panel panel-b"><div class="sk" style="height:260px"></div></div>`);
   try { await Promise.all([loadSettings(), loadOj()]); } catch (e) { $('#main').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
@@ -4568,27 +4152,6 @@ async function renderShipment(id) {
 }
 
 // ---------- produkty ↔ dodavatelé ----------
-function drawOjProducts() {
-  const el = $('#ojBody');
-  const PF = [['', 'Vše', () => true], ['nosup', 'Bez dodavatele', p => !p.supplier_id], ['nocode', 'Chybí kód dodavatele (MPN)', p => p.supplier_id && !p.supplier_code], ['noen', 'Chybí anglický název', p => { const s = ojSup(p.supplier_id); return s && s.country !== 'CZ' && !p.supplier_name; }]];
-  el.innerHTML = `<div class="topbar" style="margin:0 0 12px;gap:10px"><div class="search grow" style="max-width:420px"><span class="ic">⌕</span><input id="ojpq" placeholder="Hledat kód, název, MPN…" value="${esc(OJ.q)}"></div>
-    <div class="chips" id="ojpf">${PF.map(([k, l, fn]) => { const n = Object.values(OJ.products).filter(fn).length; return `<button class="chip ${OJ.pf === k ? 'on' : ''}" data-f="${k}">${l}${k ? ` <span class="tag ${n ? '' : 'grey'}">${n}</span>` : ''}</button>`; }).join('')}</div></div><div id="ojPl"></div>`;
-  $$('#ojpf .chip').forEach(c => c.onclick = () => { OJ.pf = c.dataset.f; drawOjProducts(); });
-  const draw = () => {
-    const pfn = PF.find(x => x[0] === OJ.pf)[2];
-    const q = fold(OJ.q).trim(); const all = Object.values(OJ.products).filter(pfn).filter(p => !q || fold(p.code + ' ' + p.name + ' ' + p.supplier_code + ' ' + p.supplier_name).includes(q));
-    const list = all.sort((a, b) => (!!a.supplier_id - !!b.supplier_id) || a.code.localeCompare(b.code)).slice(0, 300);
-    $('#ojPl').innerHTML = !all.length ? '<div class="panel panel-b muted">Zatím žádné produkty.</div>' : `<div class="panel" style="overflow-x:auto"><table class="list"><thead><tr><th>Produkt</th><th style="width:170px">Dodavatel</th><th style="width:160px">Kód u dodavatele (MPN)</th><th style="width:220px">Název pro dodavatele (EN)</th><th>Neobj.</th></tr></thead><tbody>
-      ${list.map(p => `<tr data-c="${esc(p.code)}"><td><b>${esc(p.code)}</b><div class="small muted">${esc(p.name)}</div></td><td><select data-f="supplier_id">${supOptions(p.supplier_id)}</select></td>
-        <td><input data-f="supplier_code" value="${esc(p.supplier_code)}"></td><td><input data-f="supplier_name" value="${esc(p.supplier_name)}"></td><td><input type="checkbox" data-f="skip" ${p.skip ? 'checked' : ''}></td></tr>`).join('')}</tbody></table></div>${all.length > 300 ? `<p class="muted small">Zobrazeno 300 z ${all.length} — zpřesni hledání.</p>` : ''}`;
-    $$('#ojPl [data-f]').forEach(f => f.onchange = async () => {
-      const code = f.closest('tr').dataset.c; const k = f.dataset.f; const v = k === 'skip' ? f.checked : k === 'supplier_id' ? (f.value || null) : f.value.trim();
-      try { check(await sb.from('oj_products').update({ [k]: v, updated_at: nowIso() }).eq('code', code)); OJ.products[code][k] = v; toast('Uloženo'); } catch (e) { toast(e.message, true); }
-    });
-  };
-  $('#ojpq').oninput = e => { OJ.q = e.target.value; draw(); };
-  draw();
-}
 function drawOjSuppliers() {
   const el = $('#ojBody');
   el.innerHTML = `<div style="margin-bottom:12px"><button class="btn primary" id="supNew">＋ Nový dodavatel</button></div><div class="panel" style="overflow-x:auto"><table class="list"><thead><tr><th>Dodavatel</th><th>E-mail</th><th>Kontakt</th><th>Zákaznické č.</th><th>Produktů</th></tr></thead><tbody>
@@ -4600,7 +4163,7 @@ async function ojEditSupplier(id) {
   const s = id ? ojSup(id) : { name: '', country: 'DE', email: '', contact: '', customer_no: '', notes: '' };
   const f = (k, label, ph = '') => `<label>${label}</label><input data-k="${k}" value="${esc(s[k])}" placeholder="${esc(ph)}">`;
   const v = await modal({ title: id ? 'Dodavatel ' + s.name : 'Nový dodavatel',
-    body: `${f('name', 'Název', 'např. MEFO')}<label>Země (české firmy dostanou e-mail česky, ostatní anglicky)</label><select data-k="country">${OJ_COUNTRIES.map(([c, n]) => `<option value="${c}" ${c === s.country ? 'selected' : ''}>${n}</option>`).join('')}</select>${f('email', 'E-mail pro objednávky')}${f('contact', 'Kontaktní osoba (oslovení v e-mailu)')}${f('customer_no', 'Naše zákaznické číslo')}<label>Poznámka</label><textarea data-k="notes" rows="2">${esc(s.notes)}</textarea><label class="chk" style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" data-k="active" ${s.active === false ? '' : 'checked'}> Sledovat — počítat zboží tohoto dodavatele do „${OJ_STAGE.order[0]}“ a mít jeho záložku</label>`, focus: '[data-k="name"]',
+    body: `${f('name', 'Název', 'např. MEFO')}<label>Země (české firmy dostanou e-mail česky, ostatní anglicky)</label><select data-k="country">${OJ_COUNTRIES.map(([c, n]) => `<option value="${c}" ${c === s.country ? 'selected' : ''}>${n}</option>`).join('')}</select>${f('email', 'E-mail pro objednávky')}${f('contact', 'Kontaktní osoba (oslovení v e-mailu)')}${f('customer_no', 'Naše zákaznické číslo')}<label>Poznámka</label><textarea data-k="notes" rows="2">${esc(s.notes)}</textarea>`, focus: '[data-k="name"]',
     actions: [{ label: 'Zrušit', value: null }, ...(id ? [{ label: 'Smazat', value: 'del', cls: 'danger' }] : []), { label: 'Uložit', cls: 'primary', value: bd => Object.fromEntries($$('[data-k]', bd).map(x => [x.dataset.k, x.type === 'checkbox' ? x.checked : x.value.trim()])) }] });
   if (!v) return;
   try {
