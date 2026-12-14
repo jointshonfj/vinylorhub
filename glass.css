@@ -317,3 +317,4 @@ details.ord-card .ord-item { padding-left: 0; padding-right: 0; }
   .ord-cm .cm-new { flex-direction: column; align-items: stretch; }
 }
 @media (max-width: 900px) { .ord-row .r[data-l]::before { content: attr(data-l) ': '; opacity: .6; font-size: 12px; } }
+.modal .acts { flex-wrap: wrap; justify-content: flex-end; row-gap: 8px; }

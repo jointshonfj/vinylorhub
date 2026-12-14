@@ -3648,7 +3648,7 @@ async function renderOjOrder(code) {
       <div class="grow"><b>${esc(i.name)}</b><div class="small muted">${esc(i.code)}${i.sale_unit != null ? ' · prodej ' + Number(i.sale_unit).toLocaleString('cs-CZ', { maximumFractionDigits: 2 }) + ' ' + ordCur(i.sale_cur) + ' / ' + esc(unitCz(i.unit)) : ''}</div></div>
       <div class="nowrap"><b>${fmtQ(i.qty)}</b> ${esc(unitCz(i.unit))}</div>
       <select data-sup class="no-seg" aria-label="Dodavatel">${supOptions((OJ.products[i.code] || {}).supplier_id)}</select></div>`).join('')}</div>
-    <div class="ord-acts"><button class="btn primary" id="doSend">📨 Odesláno dodavateli</button><button class="btn" id="doSkip">Neobjednávat (máme skladem)</button></div></section>`;
+    <div class="ord-acts"><button class="btn primary" id="doMail">✉ Napsat e-mail dodavateli</button><button class="btn" id="doSend">Odesláno bez e-mailu</button><button class="btn" id="doSkip">Neobjednávat (máme skladem)</button></div></section>`;
 
   const lineRows = (a, mode) => (a.lines || []).map((l, ix) => {
     const it = OJ.items.find(i => i.order_code === code && i.code === l.ourCode);
@@ -3723,22 +3723,42 @@ async function renderOjOrder(code) {
       const it = s.todo.find(i => i.key === sel.closest('[data-k]').dataset.k);
       try { check(await sb.from('oj_products').update({ supplier_id: sel.value || null, updated_at: nowIso() }).eq('code', it.code)); OJ.products[it.code] = { ...(OJ.products[it.code] || { code: it.code }), supplier_id: sel.value || null }; } catch (e) { toast(e.message, true); }
     });
-    const send = $('#doSend'); if (send) send.onclick = () => {
-      const rows = picked(); if (!rows.length) return toast('Zaškrtni aspoň jednu položku.', true);
+    // vybrané položky seskupené podle dodavatele (null = něco chybí)
+    const pickedGroups = () => {
+      const rows = picked(); if (!rows.length) { toast('Zaškrtni aspoň jednu položku.', true); return null; }
       const groups = new Map();
       for (const r of rows) {
         const it = s.todo.find(i => i.key === r.dataset.k), sid = $('[data-sup]', r).value;
-        if (!sid) return toast('U vybraných položek vyber dodavatele: ' + it.name, true);
+        if (!sid) { toast('U vybraných položek vyber dodavatele: ' + it.name, true); return null; }
         if (!groups.has(sid)) groups.set(sid, []); groups.get(sid).push(it);
       }
-      send.disabled = true;
-      act(async () => {
+      return groups;
+    };
+    const orderLines = items => items.map(i => { const pr = OJ.products[i.code] || {}; return { key: i.key, ourCode: i.code, code: pr.supplier_code || '', name: pr.supplier_name || '', csName: i.name, qty: Number(i.qty), unit: unitCz(i.unit) }; });
+    const saveSent = async (sid, items, lines, mail = {}) => {
+      const a = check(await sb.from('oj_aufs').insert({ order_code: code, supplier_id: sid, status: 'sent', sent_at: nowIso(), lines, created_by: S.me.id, ...mail }).select().single());
+      check(await sb.from('oj_items').update({ auf_id: a.id, decision: 'order' }).in('key', items.map(i => i.key)));
+    };
+    const mailBtn = $('#doMail'); if (mailBtn) mailBtn.onclick = async () => {
+      const groups = pickedGroups(); if (!groups) return;
+      try {
+        // pro každého dodavatele jeden e-mail
         for (const [sid, items] of groups) {
-          const lines = items.map(i => { const pr = OJ.products[i.code] || {}; return { ourCode: i.code, code: pr.supplier_code || '', name: pr.supplier_name || i.name, qty: Number(i.qty), unit: i.unit }; });
-          const a = check(await sb.from('oj_aufs').insert({ order_code: code, supplier_id: sid, status: 'sent', sent_at: nowIso(), lines, created_by: S.me.id }).select().single());
-          check(await sb.from('oj_items').update({ auf_id: a.id, decision: 'order' }).in('key', items.map(i => i.key)));
+          const sup = ojSup(sid);
+          if (!(await ojFillMissing(items, sup))) break;
+          const lines = orderLines(items);
+          const v = await ojMailDialog({ order: order(), sup, mail: ojBuildMail(order(), sup, lines), auf: null, noDraft: true });
+          if (!v?.sent) continue;
+          await saveSent(sid, items, lines, { email_to: v.to, subject: v.subject, body: v.body });
+          toast(`Odesláno: ${sup.name} ✓`);
         }
-      }, 'Označeno jako odeslané dodavateli ✓');
+      } catch (e) { toast(e.message, true); }
+      await reload();
+    };
+    const send = $('#doSend'); if (send) send.onclick = () => {
+      const groups = pickedGroups(); if (!groups) return;
+      send.disabled = true;
+      act(async () => { for (const [sid, items] of groups) await saveSent(sid, items, orderLines(items)); }, 'Označeno jako odeslané dodavateli ✓');
     };
     const skip = $('#doSkip'); if (skip) skip.onclick = () => {
       const keys = picked().map(r => r.dataset.k); if (!keys.length) return toast('Zaškrtni aspoň jednu položku.', true);
@@ -3984,7 +4004,7 @@ function ojBuildMail(order, sup, lines) {
   return { to: sup.email || '', subject: (cz ? 'Objednávka ' : 'Purchase order ') + ref, body };
 }
 // e-mailové okno: u nové objednávky umí AUF zároveň založit
-async function ojMailDialog({ order, sup, mail, auf }) {
+async function ojMailDialog({ order, sup, mail, auf, noDraft }) {
   const get = bd => ({ to: $('#mlTo', bd).value.trim(), subject: $('#mlSub', bd).value.trim(), body: $('#mlBody', bd).value });
   const canSend = !auf || auf.status === 'draft';
   // Enter v okně spouští POSLEDNÍ tlačítko, proto je poslední neškodné „Otevřít v e-mailu“ (okno se po něm znovu otevře)
@@ -3992,7 +4012,7 @@ async function ojMailDialog({ order, sup, mail, auf }) {
     { label: 'Kopírovat text', value: bd => { const m = get(bd); navigator.clipboard?.writeText(m.body).then(() => toast('Zkopírováno')); return { keep: true, ...m }; } },
     { label: 'Gmail', value: bd => { const m = get(bd); ojOpenUrl(ojGmail(m), true); return { keep: true, ...m }; } },
     { label: 'Outlook', value: bd => { const m = get(bd); ojOpenUrl(ojOutlook(m), true); return { keep: true, ...m }; } },
-    ...(auf ? [] : [{ label: 'Uložit jen koncept', value: bd => ({ ...get(bd), sent: false }) }]),
+    ...(auf || noDraft ? [] : [{ label: 'Uložit jen koncept', value: bd => ({ ...get(bd), sent: false }) }]),
     ...(canSend ? [{ label: 'Označit jako odesláno', value: bd => { const m = get(bd); if (!m.to) { toast('Doplň e-mail příjemce.', true); return { keep: true, ...m }; } return { ...m, sent: true }; }, cls: 'solid' }] : []),
     { label: 'Otevřít v e-mailu', cls: 'primary', value: bd => { const m = get(bd); ojOpenUrl(ojMailto(m)); return { keep: true, ...m }; } }];
   for (;;) {

@@ -1,10 +1,11 @@
 // Vinylor Hub — verze aplikace. Při KAŽDÉM vydání: zvýšit číslo, přidat záznam do CHANGELOG
 // a stejné číslo dát do ?v=… v index.html (kvůli mezipaměti prohlížeče).
 // Číslování: 0.x = beta (před ostrým provozem s Shoptetem). Až bude vše napojené a ověřené, vyjde 1.0.0.
-export const APP_VERSION = '0.41.1';
+export const APP_VERSION = '0.41.2';
 export const APP_CHANNEL = 'beta';       // 'beta' | 'rc' | '' (ostrá verze)
 export const APP_BUILD = '2026-12-14';
 export const CHANGELOG = [
+  { v: '0.41.2', d: '2026-12-14', t: ['Objednávky: vrácen předvyplněný e-mail dodavateli — tlačítko „Napsat e-mail dodavateli“ otevře text a „Otevřít v e-mailu“ ho pošle do eM Clientu'] },
   { v: '0.41.1', d: '2026-12-14', t: ['Objednávky, oprava: ze Shoptetu se berou jen objednávky ve stavu „Potřeba objednat“', 'Po uložení ref. čísla od dodavatele se číslo samo zapíše do poznámky objednávky ve Shoptetu a objednávka se přepne do stavu „Čeká na zboží“'] },
   { v: '0.41.0', d: '2026-12-14', t: ['Objednávky nově od základu: stavy nahoře jako ve Shoptetu (Potřeba objednat → Odesláno dodavateli → Potvrzeno → K vyzvednutí → Na cestě → Doručeno → Hotovo), jeden seznam a detail celé objednávky', 'Objednávky se berou ze Shoptetu ze stavu „Čeká na zboží“', 'Potvrzení od dodavatele s povinným ref. číslem a nákupní cenou za položku, rovnou ukazuje marži', 'Naskladnění doručeného zboží do Shoptetu přímo z objednávky, volitelně i s nákupní cenou', 'Přehled, nástěnka a záložky uvnitř Objednávek zrušeny; zůstala správa dodavatelů'] },
   { v: '0.40.0', d: '2026-12-11', t: ['Nový vzhled „Liquid Glass“: průhledné skleněné destičky, plovoucí menu a spodní lišta, plynulé animace a písmo Geist Sans (světlý i tmavý režim)', 'Přehlednější ovládání: krátké výběry jsou přepínací lišty, Nastavení je rozdělené do záložek, formulář kontejneru do skupin, správa uživatelů ve dvou sloupcích', 'Kompaktnější stránky (méně posouvání) a opravy zobrazení na telefonu', 'Zpětná vazba: v pátek (a o víkendu, dokud neodpoví) vyskočí uživatelům okénko „Jak se ti tento týden pracovalo?“; kdykoli jde poslat „Nápad“ z levého menu. Správce je vidí v Správa uživatelů → Zpětná vazba (s červeným počítadlem nových) a může okénko vyvolat uživatelům ručně nebo si ho jen zobrazit jako náhled', 'Zabezpečení: jedna relace na uživatele — přihlášení na novém zařízení odhlásí všechna ostatní', 'Zabezpečení: Nastavení smí měnit jen správce; nepřihlášení nemají k databázi žádný přístup', 'Pohyby vidí všichni přihlášení uživatelé'] },
