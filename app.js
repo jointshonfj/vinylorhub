@@ -2321,7 +2321,7 @@ async function renderSettings() {
     </div></section>
 
     <section class="panel"><div class="panel-h">🚚 Objednávky</div><div class="panel-b form">
-      ${inp('ojStatusName', 'Objednávky brát ze Shoptetu ze stavu', s.ojStatusName || 'Čeká na zboží', 'full', 'text', 'placeholder="Čeká na zboží"')}
+      ${inp('ojStatusName', 'Objednávky brát ze Shoptetu ze stavu', s.ojStatusName || 'Potřeba objednat', 'full', 'text', 'placeholder="Potřeba objednat"')}
       <div class="full hint">Název musí být přesně stejný jako ve Shoptetu. Dodavatele spravuješ přímo v Objednávkách.</div>
     </div></section>
 
@@ -3522,7 +3522,7 @@ async function renderOj() {
   try { await Promise.all([loadSettings(), loadOj(), loadProducts()]); } catch (e) { $('#main').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const last = cfg().ojLastSync;
   $('#main').innerHTML = `
-    <div class="pg-head"><span class="pg-ico">${svgIco('orders')}</span><div class="grow"><h1>Objednávky</h1><p>Ze Shoptetu ze stavu „${esc(cfg().ojStatusName || 'Čeká na zboží')}“ · <span id="ojLast">${last ? 'Shoptet: ' + ago(last) : 'ještě nenačteno'}</span></p></div>
+    <div class="pg-head"><span class="pg-ico">${svgIco('orders')}</span><div class="grow"><h1>Objednávky</h1><p>Ze Shoptetu ze stavu „${esc(cfg().ojStatusName || 'Potřeba objednat')}“ · <span id="ojLast">${last ? 'Shoptet: ' + ago(last) : 'ještě nenačteno'}</span></p></div>
       <button class="btn ghost sm" id="ordStock">＋ Nákup na sklad</button><button class="btn" id="ordSup">⚙ Dodavatelé</button><button class="btn" id="ojSync">↻ Načíst ze Shoptetu</button></div>
     <div id="ojBody"></div>`;
   $('#ojSync').onclick = () => ojSync(false);
@@ -3570,7 +3570,7 @@ function drawOj() {
             <span class="r" data-l="Prodej">${m.totalSale ? Kc(m.totalSale) : '—'}</span>
             <span class="r" data-l="Marže">${marginHtml(m)}</span>
             <span>${ordPill(s.stage)}<small>${esc(ordNote(s))}</small></span></a>`;
-        }).join('') || `<div class="empty-big"><div class="ill">📭</div><h3>V tomto stavu nic není</h3><p>${ORD.filter === 'order' ? 'Objednávky se sem načtou, jakmile je ve Shoptetu přepneš do stavu „' + esc(cfg().ojStatusName || 'Čeká na zboží') + '“.' : 'Zkus jiný stav nahoře.'}</p></div>`}
+        }).join('') || `<div class="empty-big"><div class="ill">📭</div><h3>V tomto stavu nic není</h3><p>${ORD.filter === 'order' ? 'Objednávky se sem načtou, jakmile je ve Shoptetu přepneš do stavu „' + esc(cfg().ojStatusName || 'Potřeba objednat') + '“.' : 'Zkus jiný stav nahoře.'}</p></div>`}
       </div>`;
     $$('#ordList [data-sel]').forEach(c => c.onclick = e => { e.stopPropagation(); const code = c.closest('[data-c]').dataset.c; c.checked ? ORD.sel.add(code) : ORD.sel.delete(code); drawList(); });
     const all = $('#ordAll'); if (all) all.onchange = () => { list.forEach(s => all.checked ? ORD.sel.add(s.o.code) : ORD.sel.delete(s.o.code)); drawList(); };
@@ -3596,6 +3596,24 @@ async function ordShipDialog(aufs, done) {
   } catch (e) { toast(/duplicate|unique/i.test(e.message) ? 'Takové označení svozu už existuje.' : e.message, true); }
 }
 
+// ref. číslo do poznámky objednávky ve Shoptetu a přepnutí do stavu „Čeká na zboží“
+async function ordPushRef(code, sup, ref, setStatus) {
+  try {
+    const { data, error } = await sb.functions.invoke('hub-orders', { body: { action: 'supplier_ref', orderCode: code, supplier: sup?.name || '', ref, setStatus } });
+    if (error) throw new Error((await error.context?.json?.().catch(() => null))?.error || error.message);
+    if (data?.error) throw new Error(data.error);
+    const bits = [];
+    if (data.remark === 'added') bits.push('poznámka zapsána');
+    if (data.status === 'changed' || data.status === 'already') {
+      bits.push(`stav „${data.statusName}“`);
+      check(await sb.from('oj_orders').update({ shoptet_status: data.statusName, updated_at: nowIso() }).eq('code', code));
+    }
+    const probs = [data.remark === 'failed' && 'Poznámku se nepodařilo zapsat: ' + data.remarkError, (data.status === 'failed' || data.status === 'notfound') && 'Stav se nepodařilo změnit: ' + data.statusError].filter(Boolean);
+    if (probs.length) toast('Shoptet: ' + probs.join(' · ') + ' — zkus objednávku upravit a uložit znovu.', true);
+    else if (bits.length) toast('Shoptet: ' + bits.join(', ') + ' ✓');
+  } catch (e) { toast('Do Shoptetu se nezapsalo: ' + e.message + ' — zkus objednávku upravit a uložit znovu.', true); }
+}
+
 // ---------- detail objednávky ----------
 async function renderOjOrder(code) {
   shell('orders', `<div class="topbar"><h1>Objednávka</h1></div><div class="panel panel-b"><div class="sk" style="height:260px"></div></div>`);
@@ -3609,7 +3627,7 @@ async function renderOjOrder(code) {
       <div class="cm-new"><textarea id="oCmNew" rows="2" placeholder="Napiš poznámku… (⌘/Ctrl + Enter odešle)"></textarea><button class="btn primary" id="oCmPost">Přidat</button></div></div></section>`;
 
   const reload = async () => { await loadOj(); draw(); };
-  const act = async (fn, msg) => { try { await fn(); await reload(); if (msg) toast(msg); } catch (e) { toast(e.message, true); } };
+  const act = async (fn, msg) => { try { await fn(); await reload(); if (msg) toast(msg); return true; } catch (e) { toast(e.message, true); return false; } };
   const upd = (id, patch) => sb.from('oj_aufs').update({ ...patch, updated_at: nowIso() }).eq('id', id).then(check);
 
   function drawComments() {
@@ -3649,7 +3667,7 @@ async function renderOjOrder(code) {
       <div data-datebox ${a.ready_now || !a.expected_at ? 'hidden' : ''}><label>K vyzvednutí od</label><input type="date" data-date value="${esc(a.expected_at || '')}"></div></div>
     <div class="ord-items">${lineRows(a, 'price')}</div>
     <div class="ord-sum" data-sum></div>
-    ${order().manual ? '' : '<label class="ord-chk ord-push"><input type="checkbox" data-push> zapsat dodavatele a ref. číslo i do objednávky ve Shoptetu</label>'}`;
+    ${order().manual ? '' : '<p class="small muted ord-hint">Po uložení se ref. číslo zapíše do poznámky objednávky ve Shoptetu a objednávka se tam přepne na „Čeká na zboží“ (až bude potvrzené všechno zboží).</p>'}`;
 
   const partCard = (a, ix) => {
     const st = partStage(a), sup = ojSup(a.supplier_id), sh = a.shipment_id && OJ.shipments.find(x => x.id === a.shipment_id);
@@ -3755,13 +3773,12 @@ async function renderOjOrder(code) {
           if (!ready && !date) return toast('Doplň, od kdy je zboží k vyzvednutí.', true);
           const cur = $('[data-cur]', card).value;
           ORD.edit = null;
-          if ($('[data-push]', card)?.checked) {
-            try {
-              const { data, error } = await sb.functions.invoke('hub-orders', { body: { action: 'supplier_ref', orderCode: code, supplier: ojSup(a.supplier_id)?.name || '', ref, setStatus: false } });
-              if (error || data?.error) throw new Error(data?.error || error.message);
-            } catch (e) { toast('Do Shoptetu se ref. číslo nezapsalo: ' + e.message, true); }
-          }
-          return act(() => upd(a.id, { auf_number: ref, lines, currency: cur, rate: rateOf(cur), amount_eur: Math.round(lines.reduce((t, l) => t + l.price * l.qty, 0) * 100) / 100, status: 'confirmed', confirmed_at: a.confirmed_at || nowIso(), ready_now: ready, expected_at: ready ? null : date }), 'Potvrzení uloženo ✓');
+          // přepnout stav ve Shoptetu, až když nezbývá nic objednat ani potvrdit (a objednávka je tam pořád v původním stavu)
+          const last = !s.todo.length && s.parts.every(x => x.id === a.id || x.status === 'confirmed')
+            && order().shoptet_status === (cfg().ojStatusName || 'Potřeba objednat');
+          const saved = await act(() => upd(a.id, { auf_number: ref, lines, currency: cur, rate: rateOf(cur), amount_eur: Math.round(lines.reduce((t, l) => t + l.price * l.qty, 0) * 100) / 100, status: 'confirmed', confirmed_at: a.confirmed_at || nowIso(), ready_now: ready, expected_at: ready ? null : date }), 'Potvrzení uloženo ✓');
+          if (saved && !order().manual) { await ordPushRef(code, ojSup(a.supplier_id), ref, last); await reload(); }
+          return;
         }
         if (what === 'edit') { ORD.edit = a.id; return draw(); }
         if (what === 'cancel') { ORD.edit = null; return draw(); }
