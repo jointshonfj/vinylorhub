@@ -322,10 +322,11 @@ async function routeInner() {
   const h = location.hash || '#/';
   const { data: { session } } = await sb.auth.getSession();
   if (!session) return renderLogin();
-  if (idleExpired()) return logout('Odhlášeno po 2 hodinách nečinnosti.');
+  if (idleExpired()) return logout(idleMsg());
   const { data: aal, error: aalErr } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
   if (aalErr || aal?.currentLevel !== 'aal2') { S.me = null; return renderMfa(); }
   touchActivity();
+  try { if (!localStorage.getItem('vh_day')) markLoginDay(); } catch {}
   if (!S.me) {
     try {
       S.me = { id: session.user.id };
@@ -468,9 +469,18 @@ function shell(active, inner) {
 // ---------- přihlášení (e-mail + heslo → kód z aplikace 2FA) ----------
 const IDLE_MS = 2 * 60 * 60 * 1000; // po 2 hodinách nečinnosti odhlásit
 const touchActivity = () => { try { localStorage.setItem('vh_act', String(Date.now())); } catch {} };
-const idleExpired = () => { try { const t = Number(localStorage.getItem('vh_act') || 0); return t && Date.now() - t > IDLE_MS; } catch { return false; } };
+// Důvěryhodné zařízení: přihlášení (heslo + kód) nejvýš jednou denně — nečinnost během dne neodhlašuje.
+// Ostatní zařízení: odhlášení po 2 hodinách nečinnosti.
+const markLoginDay = () => { try { localStorage.setItem('vh_day', ymd(new Date())); } catch {} };
+const idleExpired = () => {
+  try {
+    if (trustedDevice()) { const d = localStorage.getItem('vh_day'); return !!d && d !== ymd(new Date()); }
+    const t = Number(localStorage.getItem('vh_act') || 0); return !!t && Date.now() - t > IDLE_MS;
+  } catch { return false; }
+};
+const idleMsg = () => trustedDevice() ? 'Je nový den — přihlas se prosím znovu.' : 'Odhlášeno po 2 hodinách nečinnosti.';
 ['pointerdown', 'keydown', 'touchstart'].forEach(ev => addEventListener(ev, () => { if (S.me) touchActivity(); }, { passive: true }));
-setInterval(() => { if (S.me && idleExpired()) logout('Odhlášeno po 2 hodinách nečinnosti.'); }, 60_000);
+setInterval(() => { if (S.me && idleExpired()) logout(idleMsg()); }, 60_000);
 
 async function logout(msg = '', scope = 'local') {
   if (leaveGuard) { try { await leaveGuard(); } catch {} leaveGuard = null; }
@@ -493,7 +503,7 @@ async function renderLogin(msg = '') {
     <h1>Vinylor Hub</h1>
     <div class="f"><label for="le-mail">E-mail</label><input id="le-mail" name="email" type="email" autocomplete="username" required value="${esc(lastEmail)}" placeholder="jmeno@vinylor.cz"></div>
     <div class="f"><label for="le-pw">Heslo</label><input id="le-pw" name="password" type="password" autocomplete="current-password" required></div>
-    <label class="trust"><input type="checkbox" id="le-trust" ${trustedDevice() ? 'checked' : ''}> Důvěryhodné zařízení <span class="muted">— zůstat přihlášen i po zavření prohlížeče</span></label>
+    <label class="trust"><input type="checkbox" id="le-trust" ${trustedDevice() ? 'checked' : ''}> Důvěryhodné zařízení <span class="muted">— heslo a kód jen jednou denně</span></label>
     <div class="err" id="le" role="alert">${esc(msg)}</div>
     <button class="btn primary lg" style="width:100%;margin-top:4px">Pokračovat</button>
     <div class="login-sec">🔒 Přístup jen pro tým Vinylor. Po hesle následuje kód z ověřovací aplikace v telefonu.</div>
@@ -517,7 +527,7 @@ async function renderLogin(msg = '') {
       return;
     }
     loginFails.n = 0;
-    try { localStorage.setItem('vh_last_email', email); } catch {}
+    try { localStorage.setItem('vh_last_email', email); localStorage.removeItem('vh_day'); } catch {}
     touchActivity();
     try { await sb.rpc('hub_log', { p_action: 'login', p_detail: { trusted: trustedDevice(), ua: navigator.userAgent.slice(0, 120), ver: APP_VERSION } }); } catch {}
     S.me = null;
@@ -577,7 +587,7 @@ async function renderMfa() {
     try { await sb.rpc('hub_log', { p_action: verified.length ? 'mfa_verified' : 'mfa_enrolled', p_detail: {} }); } catch {}
     // jedna relace na uživatele: po úspěšném ověření se odhlásí všechna ostatní zařízení
     try { await sb.auth.signOut({ scope: 'others' }); } catch {}
-    touchActivity();
+    touchActivity(); markLoginDay();
     if (!verified.length) toast('Dvoufázové ověření je zapnuté ✓');
     S.me = null; route();
   };
@@ -693,146 +703,119 @@ async function zsLoad() {
   ]);
   Object.assign(ZS, { rules, watch, levels: new Map(lv.map(x => [x.code, Number(x.stock)])), sales, loaded: true });
 }
-// kategorie: shoduje se přesně, nebo je produkt v podkategorii („Podlahy“ zahrne i „Podlahy > Vinyl“)
-const zsCatHit = (cat, val) => { const c = fold(cat).trim(), v = fold(val).trim(); return !!v && !!c && (c === v || (c.startsWith(v) && /^\s*[>\/|»]/.test(c.slice(v.length)))); };
-const zsRuleHit = (r, p) => { const v = fold(r.value).trim(); if (!v) return false; if (r.kind === 'category') return zsCatHit(p.category, r.value); return r.kind === 'manufacturer' ? fold(p.manufacturer).trim() === v : r.kind === 'supplier' ? fold(p.supplier).trim() === v : r.kind === 'name' ? fold(p.name).includes(v) : fold(p.code).startsWith(v); };
-// všechny sledované produkty s vypočteným stavem
+// ručně vybrané produkty: skladem, minimální zásoba, na jak dlouho vystačí a kolik objednat
 function zsRows() {
   const W = ZS.cfg.window_days, H = ZS.cfg.horizon_days;
   const sold = new Map(); for (const x of ZS.sales) sold.set(x.code, (sold.get(x.code) || 0) + Number(x.qty));
-  const watch = new Map(ZS.watch.map(w => [w.code, w]));
-  const out = []; const ignored = [];
-  for (const pr of S.products || []) {
-    const w = watch.get(pr.code);
-    if (w && w.mode === 'ignore') { ignored.push(pr); continue; }
-    let rule = null; for (const r of ZS.rules) if (zsRuleHit(r, pr) && (!rule || Number(r.min_qty) > Number(rule.min_qty))) rule = r;
-    if (!w && !rule) continue;
-    const min = w && w.min_qty != null ? Number(w.min_qty) : rule ? Number(rule.min_qty) : null;
-    const stock = ZS.levels.has(pr.code) ? ZS.levels.get(pr.code) : null;
-    const avg = (sold.get(pr.code) || 0) / W; const days = avg > 0 && stock != null ? Math.max(0, stock) / avg : null;
+  const prods = new Map((S.products || []).map(p => [p.code, p]));
+  const rows = ZS.watch.filter(w => w.mode !== 'ignore').map(w => {
+    const p = prods.get(w.code) || { code: w.code, name: '(produkt už v e-shopu není)' };
+    const min = w.min_qty != null ? Number(w.min_qty) : null;
+    const stock = ZS.levels.has(w.code) ? ZS.levels.get(w.code) : null;
+    const total = sold.get(w.code) || 0, avg = total / W;
+    const days = stock == null ? null : stock <= 0 ? 0 : avg > 0 ? stock / avg : null;
     const st = stock == null ? 'nodata' : stock <= 0 ? 'out' : min != null && stock <= min ? 'low' : days != null && days <= H ? 'soon' : 'ok';
-    const need = stock == null || st === 'ok' ? 0 : Math.max(0, Math.ceil((min || 0) + avg * H - stock));
-    out.push({ p: pr, code: pr.code, stock, min, avg, days, st, need, src: w && w.min_qty != null ? 'ručně' : rule ? `pravidlo: ${ZS_KIND[rule.kind].toLowerCase()} „${rule.value}“` : 'ručně', manual: !!w, rule });
-  }
-  out.sort((a, b) => ZS_ORD[a.st] - ZS_ORD[b.st] || (a.days ?? 1e9) - (b.days ?? 1e9) || a.code.localeCompare(b.code));
-  return { rows: out, ignored };
+    // objednat tolik, aby i po H dnech prodeje zůstala minimální zásoba
+    const need = stock == null ? 0 : Math.max(0, Math.ceil((min || 0) + avg * H - Math.max(0, stock)));
+    return { p, code: w.code, stock, min, avg, total, days, st, need };
+  });
+  rows.sort((a, b) => ZS_ORD[a.st] - ZS_ORD[b.st] || (a.days ?? 1e9) - (b.days ?? 1e9) || a.code.localeCompare(b.code));
+  return { rows };
 }
-const zsDays = d => d == null ? '—' : d < 1 ? 'dnes' : d > 999 ? '999+' : Math.round(d) + ' d';
-const zsRow = (r, withSrc) => `<tr class="click" data-c="${esc(r.code)}"><td><span class="stp ${ZS_ST[r.st][1]}">${ZS_ST[r.st][0]}</span></td><td><b>${esc(r.code)}</b><div class="small muted">${esc(r.p.name)}${r.p.variant ? ' · ' + esc(r.p.variant) : ''}${r.p.category ? ' · <span title="Výchozí kategorie">' + esc(r.p.category.split(/\s*[>\/|»]\s*/).pop()) + '</span>' : ''}</div></td>
-  <td class="r nowrap"><b>${r.stock == null ? '—' : fmtQ(r.stock)}</b></td><td class="r nowrap">${r.min == null ? '<span class="muted">—</span>' : fmtQ(r.min)}</td><td class="r nowrap">${r.avg ? fmtQ(Math.round(r.avg * 100) / 100) : '<span class="muted">0</span>'}</td><td class="r nowrap">${zsDays(r.days)}</td>
-  ${withSrc ? `<td class="small muted">${esc(r.src)}</td>` : `<td class="r nowrap">${r.need ? `<b>${fmtQ(r.need)}</b>` : '<span class="muted">—</span>'}</td><td class="small">${esc(r.p.supplier || '')}</td>`}</tr>`;
+const zsDays = d => d == null ? '—' : d <= 0 ? 'došlo' : d < 1 ? 'dnes' : d > 365 ? 'přes rok' : Math.round(d) + ' dní';
+const zsUntil = d => d == null || d <= 0 || d > 365 ? '' : 'do ' + new Date(Date.now() + d * 864e5).toLocaleDateString('cs-CZ', { day: 'numeric', month: 'numeric' });
+const zsHead = right => pgHead('zs', 'Zásoby', 'Vybrané produkty: na jak dlouho vystačí a kolik objednat.', right);
+
 async function renderZasoby() {
-  shell('zs', `${pgHead('zs', 'Zásoby', 'Hlídání minimálních zásob a co brzy doobjednat.')}<div class="panel panel-b"><div class="sk" style="height:220px"></div></div>`);
+  shell('zs', `${zsHead()}<div class="panel panel-b"><div class="sk" style="height:220px"></div></div>`);
   try { await Promise.all([loadSettings(), loadProducts(), zsLoad()]); } catch (e) { $('#main').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   drawZasoby();
+  // čísla starší než 6 hodin se obnoví sama
+  const at = ZS.cfg.sales_synced_at;
+  if (ZS.watch.length && (!at || Date.now() - new Date(at).getTime() > 6 * 3600e3)) zsSync(true);
 }
+
 function drawZasoby() {
   if (location.hash !== '#/zasoby') return;
-  const { rows, ignored } = zsRows(); const bad = rows.filter(r => ['out', 'low'].includes(r.st)), soon = rows.filter(r => r.st === 'soon');
-  const alerts = rows.filter(r => ['out', 'low', 'soon'].includes(r.st));
-  const last = ZS.cfg.stock_synced_at; const noData = !ZS.levels.size;
-  const sups = [...new Set(rows.map(r => r.p.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'cs'));
-  const stat = (k, v, sub, c) => `<div class="panel stat" style="--c:${c}"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
-  const tabs = [['alerts', 'Upozornění', alerts.length], ['watch', 'Sledované produkty', rows.length], ['rules', 'Pravidla', ZS.rules.length]];
-  const q = fold(ZS.q).trim();
-  const flt = list => list.filter(r => (!ZS.sup || r.p.supplier === ZS.sup) && (!q || fold(r.code + ' ' + r.p.name + ' ' + (r.p.supplier || '')).includes(q)) && (ZS.st === 'all' || r.st === ZS.st));
-  let body = '';
-  if (ZS.tab === 'alerts') {
-    const list = flt(alerts);
-    body = `<div class="oj-bar"><div class="search oj-q"><span class="ic">⌕</span><input id="zsq" placeholder="Hledat kód, název, dodavatele…" value="${esc(ZS.q)}"></div>
-      <div class="chips" id="zsF">${[['all', 'Vše'], ['out', 'Došlo'], ['low', 'Pod hranicí'], ['soon', 'Brzy dojde']].map(([k, l]) => `<button class="chip ${ZS.st === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
-      <select id="zsSup" class="of-who"><option value="">Všichni dodavatelé</option>${sups.map(x => `<option ${x === ZS.sup ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select><span class="grow"></span><button class="btn" id="zsCopy">📋 Kopírovat seznam</button></div>
-      <div class="panel" style="overflow-x:auto">${list.length ? `<table class="list"><thead><tr><th>Stav</th><th>Produkt</th><th class="r">Skladem</th><th class="r">Hranice</th><th class="r" title="Průměrný prodej za den v posledních ${ZS.cfg.window_days} dnech">Prodej/den</th><th class="r" title="Za jak dlouho dojde při tomto tempu">Vystačí</th><th class="r" title="Hranice + prodej za ${ZS.cfg.horizon_days} dní − sklad">Doobjednat</th><th>Dodavatel</th></tr></thead><tbody>${list.slice(0, 300).map(r => zsRow(r)).join('')}</tbody></table>`
-        : `<div class="empty-big"><div class="ill">${noData ? '📡' : '✅'}</div><h3>${noData ? 'Zatím nejsou načtené zásoby' : rows.length ? 'Nic nehrozí' : 'Zatím nic nesledujete'}</h3><p>${noData ? 'Klikni nahoře na „Aktualizovat ze Shoptetu“ — stáhne aktuální stavy skladu a prodeje.' : rows.length ? 'Žádný sledovaný produkt není pod hranicí ani blízko vyprodání.' : 'Přidej pravidlo pro skupinu produktů nebo konkrétní produkt v záložce Sledované produkty / Pravidla.'}</p></div>`}</div>
-      ${list.length > 300 ? `<p class="muted small">Zobrazeno prvních 300 z ${list.length} — zúži filtr.</p>` : ''}`;
-  } else if (ZS.tab === 'watch') {
-    const list = rows.filter(r => !q || fold(r.code + ' ' + r.p.name + ' ' + (r.p.supplier || '')).includes(q));
-    body = `<div class="oj-bar"><div class="search oj-q"><span class="ic">⌕</span><input id="zsq" placeholder="Hledat mezi sledovanými…" value="${esc(ZS.q)}"></div><span class="grow"></span><button class="btn primary of-new" id="zsAdd">＋ Přidat produkt</button></div>
-      <div class="panel" style="overflow-x:auto">${list.length ? `<table class="list"><thead><tr><th>Stav</th><th>Produkt</th><th class="r">Skladem</th><th class="r">Hranice</th><th class="r">Prodej/den</th><th class="r">Vystačí</th><th>Zdroj hranice</th></tr></thead><tbody>${list.slice(0, 400).map(r => zsRow(r, true)).join('')}</tbody></table>` : '<div class="empty-big"><div class="ill">📈</div><h3>Nic nesledujete</h3><p>Přidej produkt tlačítkem nahoře, nebo vytvoř pravidlo pro celou skupinu.</p></div>'}</div>
-      ${ignored.length ? `<details class="panel panel-b ns-skipped"><summary>Vyřazeno ze sledování (${ignored.length})</summary>${ignored.slice(0, 100).map(x => `<div class="ns-sk"><div class="grow"><b>${esc(x.code)}</b> <span class="muted small">${esc(x.name)}</span></div><button class="btn sm" data-unign="${esc(x.code)}">Vrátit</button></div>`).join('')}</details>` : ''}`;
-  } else {
-    const cnt = r => (S.products || []).filter(p => zsRuleHit(r, p)).length;
-    body = `<div class="oj-bar"><span class="grow"></span><button class="btn primary of-new" id="zsNewRule">＋ Nové pravidlo</button></div>
-      <div class="panel" style="overflow-x:auto;margin-bottom:16px">${ZS.rules.length ? `<table class="list"><thead><tr><th>Skupina produktů</th><th class="r">Hranice</th><th class="r">Produktů</th><th>Poznámka</th><th></th></tr></thead><tbody>${ZS.rules.map(r => `<tr data-r="${r.id}"><td><span class="tag blue">${ZS_KIND[r.kind]}</span> <b>${esc(r.value)}</b></td><td class="r nowrap"><b>${fmtQ(r.min_qty)}</b></td><td class="r">${cnt(r)}</td><td class="small muted">${esc(r.note)}</td><td class="r nowrap"><button class="btn sm" data-redit="${r.id}">Upravit</button> <button class="btn sm danger" data-rdel="${r.id}">✕</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty-big"><div class="ill">🧩</div><h3>Zatím žádné pravidlo</h3><p>Pravidlo nastaví hranici najednou celé skupině — například všem produktům výrobce, od jednoho dodavatele nebo s „click“ v názvu. U konkrétního produktu ji pak můžeš přebít.</p></div>'}</div>
-      <div class="panel panel-b"><b>Předpověď</b><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:10px">
-        <div><label>Upozornit, když zásoba vystačí na méně než (dní)</label><input type="number" min="1" max="365" id="zsH" value="${ZS.cfg.horizon_days}"></div>
-        <div><label>Průměrný prodej počítat z posledních (dní)</label><input type="number" min="7" max="180" id="zsW" value="${ZS.cfg.window_days}"></div></div>
-        <p class="muted small" style="margin:10px 0 0">Doporučené množství k objednání = hranice + očekávaný prodej za zadaný počet dní − aktuální sklad. Po změně počtu dní pro průměr klikni na „Aktualizovat ze Shoptetu“.</p><button class="btn" id="zsCfg" style="margin-top:10px">Uložit nastavení</button></div>`;
-  }
-  $('#main').innerHTML = `${pgHead('zs', 'Zásoby', 'Hlídání minimálních zásob a co brzy doobjednat.', `<span class="muted small" id="zsLast">${last ? 'zásoby: ' + ago(last) : 'zatím nenačteno'}</span><button class="btn" id="zsSync">↻ Aktualizovat ze Shoptetu</button>`)}
-  <div class="stats">${stat('Došlo / pod hranicí', bad.length, bad.length ? 'zkontroluj a doobjednej' : 'nic nechybí', 'var(--s-rejected)')}${stat('Brzy dojde', soon.length, `vystačí na < ${ZS.cfg.horizon_days} dní`, 'var(--s-postponed)')}${stat('Sledováno', rows.length, ZS.rules.length ? `${ZS.rules.length} ${ZS.rules.length === 1 ? 'pravidlo' : 'pravidel'} + ruční` : 'ručně vybrané', 'var(--s-confirmed)')}${stat('Prodeje z', ZS.cfg.window_days + ' dní', ZS.cfg.sales_synced_at ? 'aktualizováno ' + ago(ZS.cfg.sales_synced_at) : 'zatím nenačteno', 'var(--brand)')}</div>
-  <div class="chips" id="zsTabs" style="margin-bottom:14px">${tabs.map(([k, l, n]) => `<button class="chip ${ZS.tab === k ? 'on' : ''}" data-t="${k}">${l}${n ? ` <span class="tag ${k === 'alerts' ? '' : 'grey'}">${n}</span>` : ''}</button>`).join('')}</div>${body}`;
+  const { rows } = zsRows(), last = ZS.cfg.stock_synced_at;
+  const toBuy = rows.filter(r => r.need > 0);
+  $('#main').innerHTML = `${zsHead(`<span class="muted small" id="zsLast">${last ? 'Shoptet: ' + ago(last) : 'zatím nenačteno'}</span><button class="btn" id="zsSync">↻ Aktualizovat</button><button class="btn primary" id="zsAdd">＋ Přidat produkt</button>`)}
+    <div class="zs-bar">
+      <label>Objednávat na <input type="number" min="1" max="365" id="zsH" value="${ZS.cfg.horizon_days}"> dní dopředu</label>
+      <label>Prodeje počítat za posledních <input type="number" min="7" max="180" id="zsW" value="${ZS.cfg.window_days}"> dní</label>
+      <span class="grow"></span>${toBuy.length ? `<button class="btn" id="zsCopy">📋 Kopírovat, co objednat (${toBuy.length})</button>` : ''}</div>
+    <div class="panel zs-table">
+      ${rows.length ? `<div class="zs-row zs-th"><span>Produkt</span><span class="r">Skladem</span><span class="r">Min. zásoba</span><span class="r">Prodej / 30 dní</span><span class="r">Vystačí</span><span class="r">Objednat</span><span></span></div>` + rows.map(r => `
+        <div class="zs-row" data-c="${esc(r.code)}">
+          <span class="zs-name"><span class="stp ${ZS_ST[r.st][1]}">${ZS_ST[r.st][0]}</span><b>${esc(r.p.name)}${r.p.variant ? ' · ' + esc(r.p.variant) : ''}</b><small>${esc(r.code)}${r.p.supplier ? ' · ' + esc(r.p.supplier) : ''}</small></span>
+          <span class="r" data-l="Skladem"><b>${r.stock == null ? '—' : fmtQ(r.stock)}</b></span>
+          <span class="r" data-l="Min. zásoba"><input type="number" min="0" step="any" data-min value="${r.min ?? ''}" placeholder="—" aria-label="Minimální zásoba ${esc(r.code)}"></span>
+          <span class="r" data-l="Prodej / 30 dní" title="Prodáno ${fmtQ(Math.round(r.total * 100) / 100)} za ${ZS.cfg.window_days} dní">${fmtQ(Math.round(r.avg * 300) / 10)}</span>
+          <span class="r" data-l="Vystačí"><b>${zsDays(r.days)}</b><small>${zsUntil(r.days)}</small></span>
+          <span class="r" data-l="Objednat">${r.need ? `<b class="zs-need">${fmtQ(r.need)}</b>` : '<span class="muted">není třeba</span>'}</span>
+          <span class="r"><button class="btn ghost sm" data-del title="Přestat sledovat" aria-label="Přestat sledovat ${esc(r.code)}">✕</button></span>
+        </div>`).join('')
+      : `<div class="empty-big"><div class="ill">📦</div><h3>Zatím nic nesleduješ</h3><p>Klikni na „Přidat produkt“, vyber zboží a nastav mu minimální zásobu.</p></div>`}
+    </div>
+    ${rows.length ? `<p class="muted small">„Objednat“ = minimální zásoba + očekávaný prodej za ${ZS.cfg.horizon_days} dní − co je skladem. Prodej se počítá z objednávek ve Shoptetu (stornované ne). Zboží, které už máš objednané u dodavatele, se nezapočítává.</p>` : ''}`;
   zsBind(rows);
 }
+
 function zsBind(rows) {
-  $$('#zsTabs .chip').forEach(c => c.onclick = () => { ZS.tab = c.dataset.t; ZS.q = ''; ZS.st = 'all'; drawZasoby(); });
-  $('#zsSync').onclick = zsSync;
-  const q = $('#zsq'); if (q) q.oninput = e => { ZS.q = e.target.value; const pos = e.target.selectionStart; drawZasoby(); const n = $('#zsq'); n.focus(); n.setSelectionRange(pos, pos); };
-  $$('#zsF .chip').forEach(c => c.onclick = () => { ZS.st = c.dataset.f; drawZasoby(); });
-  if ($('#zsSup')) $('#zsSup').onchange = e => { ZS.sup = e.target.value; drawZasoby(); };
-  $$('tr.click[data-c]').forEach(t => t.onclick = () => zsEdit(t.dataset.c));
-  if ($('#zsCopy')) $('#zsCopy').onclick = () => {
-    const qq = fold(ZS.q).trim(); const list = rows.filter(r => ['out', 'low', 'soon'].includes(r.st) && (!ZS.sup || r.p.supplier === ZS.sup) && (!qq || fold(r.code + ' ' + r.p.name).includes(qq)) && (ZS.st === 'all' || r.st === ZS.st));
-    if (!list.length) return toast('Není co kopírovat.', true);
-    const txt = ['Kód\tNázev\tDodavatel\tSkladem\tHranice\tDoobjednat', ...list.map(r => [r.code, r.p.name, r.p.supplier || '', r.stock ?? '', r.min ?? '', r.need || ''].join('\t'))].join('\n');
+  $('#zsSync').onclick = () => zsSync(false);
+  $('#zsAdd').onclick = zsAddProduct;
+  $$('.zs-row[data-c]').forEach(row => {
+    const code = row.dataset.c;
+    $('[data-min]', row).onchange = async e => {
+      const raw = e.target.value.trim(), m = raw === '' ? null : toNum(raw);
+      if (m != null && !(m >= 0)) return toast('Minimální zásoba musí být číslo.', true);
+      try { check(await sb.from('stk_watch').upsert({ code, mode: 'watch', min_qty: m, updated_at: nowIso() }, { onConflict: 'code' })); await zsLoad(); drawZasoby(); toast('Uloženo ✓'); } catch (x) { toast(x.message, true); }
+    };
+    $('[data-del]', row).onclick = async () => {
+      if (!(await confirmBox('Přestat sledovat?', `Produkt ${code} zmizí ze seznamu. Ve Shoptetu se nic nemění.`, { ok: 'Přestat sledovat' }))) return;
+      try { check(await sb.from('stk_watch').delete().eq('code', code)); await zsLoad(); drawZasoby(); } catch (x) { toast(x.message, true); }
+    };
+  });
+  const copy = $('#zsCopy'); if (copy) copy.onclick = () => {
+    const list = rows.filter(r => r.need > 0);
+    const txt = ['Kód\tNázev\tDodavatel\tSkladem\tMin. zásoba\tObjednat', ...list.map(r => [r.code, r.p.name, r.p.supplier || '', r.stock ?? '', r.min ?? '', r.need].join('\t'))].join('\n');
     navigator.clipboard.writeText(txt).then(() => toast(`Zkopírováno ${list.length} řádků (vlož do Excelu) ✓`), () => toast('Kopírování se nepovedlo.', true));
   };
-  if ($('#zsAdd')) $('#zsAdd').onclick = zsAddProduct;
-  $$('[data-unign]').forEach(b => b.onclick = async () => { try { check(await sb.from('stk_watch').delete().eq('code', b.dataset.unign)); await zsLoad(); drawZasoby(); } catch (e) { toast(e.message, true); } });
-  if ($('#zsNewRule')) $('#zsNewRule').onclick = () => zsRuleDlg();
-  $$('[data-redit]').forEach(b => b.onclick = () => zsRuleDlg(ZS.rules.find(r => r.id === b.dataset.redit)));
-  $$('[data-rdel]').forEach(b => b.onclick = async () => {
-    const r = ZS.rules.find(x => x.id === b.dataset.rdel); if (!(await confirmBox('Smazat pravidlo?', `Pravidlo „${ZS_KIND[r.kind]}: ${r.value}“ zmizí. Produkty s vlastní hranicí zůstanou sledované.`, { ok: 'Smazat', danger: true }))) return;
-    try { check(await sb.from('stk_rules').delete().eq('id', r.id)); await zsLoad(); drawZasoby(); } catch (e) { toast(e.message, true); }
-  });
-  if ($('#zsCfg')) $('#zsCfg').onclick = async () => {
+  const saveCfg = async () => {
     const h = Math.round(toNum($('#zsH').value)), w = Math.round(toNum($('#zsW').value));
-    if (!(h >= 1 && h <= 365 && w >= 7 && w <= 180)) return toast('Dny upozornění 1–365, dny pro průměr 7–180.', true);
-    try { check(await sb.from('stk_config').update({ horizon_days: h, window_days: w }).eq('id', 1)); await zsLoad(); drawZasoby(); toast('Uloženo ✓'); } catch (e) { toast(e.message, true); }
+    if (!(h >= 1 && h <= 365 && w >= 7 && w <= 180)) return toast('Dopředu 1–365 dní, prodeje za 7–180 dní.', true);
+    const wider = w > ZS.cfg.window_days;
+    try { check(await sb.from('stk_config').update({ horizon_days: h, window_days: w }).eq('id', 1)); await zsLoad(); drawZasoby(); if (wider) zsSync(false); } catch (e) { toast(e.message, true); }
   };
+  $('#zsH').onchange = saveCfg; $('#zsW').onchange = saveCfg;
 }
-async function zsSync() {
-  if (ZS.syncing) return; ZS.syncing = '1'; const btn = $('#zsSync'); const set = t => { const b = $('#zsSync'); if (b) { b.disabled = true; b.innerHTML = `<span class="spin"></span> ${t}`; } };
-  const stockId = Number(cfg().shoptetStockId) || 1; let msg = ''; let warn = false;
+
+async function zsSync(silent) {
+  if (ZS.syncing) return; ZS.syncing = '1';
+  const set = t => { const b = $('#zsSync'); if (b) { b.disabled = true; b.innerHTML = `<span class="spin"></span> ${t}`; } };
+  const stockId = Number(cfg().shoptetStockId) || 1; let err = '';
   try {
     set('Načítám zásoby…');
     const r = await zsCall({ action: 'stock_sync', stockId });
-    if (r.ok === false) { warn = true; msg = (r.error || 'Zásoby se nepodařilo načíst.') + (r.sampleKeys && r.sampleKeys.length ? ' Pole v odpovědi: ' + r.sampleKeys.join(', ') : ''); }
-    else msg = `Zásoby: ${r.saved} produktů`;
-    let rem = 1, guard = 0, orders = 0;
+    if (r.ok === false) err = r.error || 'Zásoby se nepodařilo načíst.';
+    let rem = 1, guard = 0;
     while (rem > 0 && guard++ < 60) {
-      set(guard === 1 ? 'Načítám prodeje…' : `Načítám prodeje… zbývá ${rem}`);
-      const s = await zsCall({ action: 'sales_sync', days: ZS.cfg.window_days, batch: 40 });
-      if (s.ok === false) { warn = true; msg += (msg ? ' · ' : '') + s.error; break; }
-      rem = s.remaining || 0; orders += s.processed || 0;
+      set(guard === 1 ? 'Načítám prodeje…' : `Prodeje… zbývá ${rem}`);
+      const x = await zsCall({ action: 'sales_sync', days: ZS.cfg.window_days, batch: 40 });
+      if (x.ok === false) { err = x.error; break; }
+      rem = x.remaining || 0;
     }
-    if (!warn) msg += ` · nové objednávky: ${orders}`;
     await zsLoad();
-  } catch (e) { warn = true; msg = e.message; }
-  ZS.syncing = ''; drawZasoby(); if (btn) toast(msg || 'Hotovo', warn);
+  } catch (e) { err = e.message; }
+  ZS.syncing = ''; drawZasoby();
+  if (err) toast(err, true); else if (!silent) toast('Zásoby a prodeje aktualizovány ✓');
 }
-async function zsEdit(code) {
-  const r = zsRows().rows.find(x => x.code === code); const pr = (S.products || []).find(x => x.code === code); if (!pr) return;
-  const w = ZS.watch.find(x => x.code === code);
-  const v = await modal({ title: pr.code, body: `<p class="muted small">${esc(pr.name)}${pr.variant ? ' · ' + esc(pr.variant) : ''}</p>
-    <div class="ns-sk" style="border:0;padding:0"><div>Skladem: <b>${r && r.stock != null ? fmtQ(r.stock) : '—'}</b></div><div>Prodej/den: <b>${r ? fmtQ(Math.round(r.avg * 100) / 100) : '—'}</b></div><div>Vystačí: <b>${r ? zsDays(r.days) : '—'}</b></div></div>
-    <label>Vlastní hranice pro tento produkt${r && r.rule ? ` <span class="muted small">(prázdné = z pravidla: ${fmtQ(r.rule.min_qty)})</span>` : ''}</label><input data-k="min" type="number" step="any" min="0" value="${w && w.min_qty != null ? w.min_qty : ''}" placeholder="${r && r.rule ? fmtQ(r.rule.min_qty) : 'např. 100'}">
-    <label class="chk" style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" data-k="ign"> Nesledovat tento produkt</label>`, focus: '[data-k="min"]',
-    actions: [{ label: 'Zrušit', value: null }, { label: 'Uložit', cls: 'primary', value: bd => ({ min: $('[data-k="min"]', bd).value.trim(), ign: $('[data-k="ign"]', bd).checked }) }] });
-  if (!v) return;
-  try {
-    if (v.ign) check(await sb.from('stk_watch').upsert({ code, mode: 'ignore', min_qty: null, updated_at: nowIso() }, { onConflict: 'code' }));
-    else if (v.min !== '') { const m = toNum(v.min); if (!(m >= 0)) return toast('Hranice musí být číslo.', true); check(await sb.from('stk_watch').upsert({ code, mode: 'watch', min_qty: m, updated_at: nowIso() }, { onConflict: 'code' })); }
-    else if (r && r.rule) check(await sb.from('stk_watch').delete().eq('code', code));
-    else check(await sb.from('stk_watch').upsert({ code, mode: 'watch', min_qty: null, updated_at: nowIso() }, { onConflict: 'code' }));
-    await zsLoad(); drawZasoby(); toast('Uloženo ✓');
-  } catch (e) { toast(e.message, true); }
-}
+
 async function zsAddProduct() {
   let pick = null;
   const done = modal({ title: 'Přidat produkt ke sledování', body: `<label>Hledat produkt (kód, název, EAN…)</label><input id="zsPq" placeholder="např. carrara click 6mm"><div id="zsPr" style="max-height:240px;overflow:auto;margin-top:8px"></div>
-    <div id="zsPk" class="small" style="margin:10px 0 0"></div><label>Hranice (minimální zásoba)</label><input data-k="min" type="number" step="any" min="0" placeholder="např. 100">`, focus: '#zsPq',
-    actions: [{ label: 'Zrušit', value: null }, { label: 'Přidat', cls: 'primary', value: bd => pick ? { code: pick.code, min: $('[data-k="min"]', bd).value.trim() } : null }] });
+    <div id="zsPk" class="small" style="margin:10px 0 0"></div><label>Minimální zásoba</label><input data-k="min" type="number" step="any" min="0" placeholder="např. 100">`, focus: '#zsPq',
+    actions: [{ label: 'Zrušit', value: null }, { label: 'Přidat', cls: 'primary', value: bd => ({ code: pick && pick.code, min: $('[data-k="min"]', bd).value.trim() }) }] });
   setTimeout(() => {
     const bd = $$('.backdrop').pop(); if (!bd) return; const inp = $('#zsPq', bd);
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') e.stopPropagation(); });
@@ -843,32 +826,11 @@ async function zsAddProduct() {
     };
   }, 40);
   const v = await done; if (!v) return;
+  if (!v.code) return toast('Nejdřív klikni na produkt v nabídce.', true);
+  const m = v.min === '' ? null : toNum(v.min); if (m != null && !(m >= 0)) return toast('Minimální zásoba musí být číslo.', true);
   try {
-    const m = v.min === '' ? null : toNum(v.min); if (m != null && !(m >= 0)) return toast('Hranice musí být číslo.', true);
     check(await sb.from('stk_watch').upsert({ code: v.code, mode: 'watch', min_qty: m, updated_at: nowIso() }, { onConflict: 'code' }));
-    await zsLoad(); ZS.tab = 'watch'; drawZasoby(); toast('Přidáno ke sledování ✓');
-  } catch (e) { toast(e.message, true); }
-}
-async function zsRuleDlg(rule) {
-  const prods = S.products || [];
-  const cats = [...new Set(prods.map(p => p.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'cs')); const mans = [...new Set(prods.map(p => p.manufacturer).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'cs')), sups = [...new Set(prods.map(p => p.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'cs'));
-  const done = modal({ title: rule ? 'Upravit pravidlo' : 'Nové pravidlo', body: `<label>Skupina produktů</label><select data-k="kind">${Object.entries(ZS_KIND).map(([k, l]) => `<option value="${k}" ${rule && rule.kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-    <label>Hodnota</label><input data-k="val" list="zsDl" value="${rule ? esc(rule.value) : ''}" placeholder="např. kategorie, Gunreben nebo click"><datalist id="zsDl"></datalist>
-    <div class="small muted" id="zsHit" style="margin-top:6px"></div><div class="small" id="zsCatHint" style="margin-top:6px;color:var(--warn-fg)"></div>
-    <label>Hranice pro každý produkt ve skupině</label><input data-k="min" type="number" step="any" min="0" value="${rule ? rule.min_qty : ''}" placeholder="např. 100">
-    <label>Poznámka (nepovinné)</label><input data-k="note" value="${rule ? esc(rule.note) : ''}">`, focus: '[data-k="val"]',
-    actions: [{ label: 'Zrušit', value: null }, { label: 'Uložit', cls: 'primary', value: bd => ({ kind: $('[data-k="kind"]', bd).value, value: $('[data-k="val"]', bd).value.trim(), min: $('[data-k="min"]', bd).value.trim(), note: $('[data-k="note"]', bd).value.trim() }) }] });
-  setTimeout(() => {
-    const bd = $$('.backdrop').pop(); if (!bd) return; const k = $('[data-k="kind"]', bd), val = $('[data-k="val"]', bd);
-    const upd = () => { $('#zsDl', bd).innerHTML = (k.value === 'category' ? cats : k.value === 'manufacturer' ? mans : k.value === 'supplier' ? sups : []).map(x => `<option value="${esc(x)}">`).join(''); const n = val.value.trim() ? prods.filter(p => zsRuleHit({ kind: k.value, value: val.value }, p)).length : 0; $('#zsHit', bd).textContent = val.value.trim() ? `Odpovídá ${n} produktů.` : ''; $('#zsCatHint', bd).textContent = k.value === 'category' && !cats.length ? 'Kategorie produktů zatím nejsou načtené. V Shoptetu přidej do CSV exportu produktů sloupec „Výchozí kategorie“ a pak v Nastavení klikni na „Načíst produkty teď“.' : ''; };
-    k.onchange = upd; val.oninput = upd; upd();
-  }, 40);
-  const v = await done; if (!v) return;
-  const m = toNum(v.min); if (!v.value || v.min === '' || !(m >= 0)) return toast('Vyplň hodnotu a hranici (číslo).', true);
-  try {
-    const row = { kind: v.kind, value: v.value, min_qty: m, note: v.note };
-    if (rule) check(await sb.from('stk_rules').update(row).eq('id', rule.id)); else check(await sb.from('stk_rules').insert(row));
-    await zsLoad(); ZS.tab = 'rules'; drawZasoby(); toast('Pravidlo uloženo ✓');
+    await zsLoad(); drawZasoby(); toast('Přidáno ke sledování ✓');
   } catch (e) { toast(e.message, true); }
 }
 // karta na úvodní stránce
@@ -877,7 +839,7 @@ async function zsHomeCard() {
   try {
     await Promise.all([loadProducts(), zsLoad()]);
     const { rows } = zsRows(); const al = rows.filter(r => ['out', 'low', 'soon'].includes(r.st));
-    if (!rows.length) return put('<div class="muted small" style="padding:4px 2px">Zatím nic nesledujete. <a href="#/zasoby"><u>Nastavit hranice</u></a></div>');
+    if (!rows.length) return put('<div class="muted small" style="padding:4px 2px">Zatím nic nesledujete. <a href="#/zasoby"><u>Přidat produkty</u></a></div>');
     if (!ZS.levels.size) return put('<div class="muted small" style="padding:4px 2px">Zásoby ještě nejsou načtené — <a href="#/zasoby"><u>aktualizuj je v Zásobách</u></a>.</div>');
     if (!al.length) return put(`<div class="muted small" style="padding:4px 2px">✅ Všech ${rows.length} sledovaných produktů má dost zásob.</div>`);
     put(al.slice(0, 5).map(r => `<a class="rc-row" href="#/zasoby"><span class="stp ${ZS_ST[r.st][1]}">${ZS_ST[r.st][0]}</span><div class="grow"><b>${esc(r.code)}</b> <span class="small muted">${esc(r.p.name)}</span></div><span class="small nowrap">skladem <b>${fmtQ(r.stock)}</b>${r.need ? ` · doobjednat <b>${fmtQ(r.need)}</b>` : ''}</span></a>`).join('') + (al.length > 5 ? `<div class="small muted" style="padding:6px 2px">+ ${al.length - 5} dalších v Zásobách</div>` : ''));
@@ -2482,7 +2444,7 @@ async function renderAccount() {
       : '<div class="row"><span class="mg bad">Vypnuto</span><span class="grow">Odhlas se a znovu přihlas — aplikace tě provede nastavením.</span></div>'}
       <div class="row" style="margin-top:14px">
         <button class="btn" id="outAll" title="Odhlásí tě z počítače, telefonu i všech dalších zařízení">🚪 Odhlásit ze všech zařízení</button>
-        <span class="small muted">Toto zařízení: ${trustedDevice() ? 'důvěryhodné (zůstává přihlášené)' : 'běžné (odhlásí se po zavření prohlížeče)'}</span>
+        <span class="small muted">Toto zařízení: ${trustedDevice() ? 'důvěryhodné (přihlášení jednou denně)' : 'běžné (odhlásí se po zavření prohlížeče nebo po 2 hodinách nečinnosti)'}</span>
       </div>
     </div></section>
     <form class="panel" id="pf"><div class="panel-h">📇 Kontakt do nabídek</div><div class="panel-b form">

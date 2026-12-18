@@ -1,10 +1,11 @@
 // Vinylor Hub — verze aplikace. Při KAŽDÉM vydání: zvýšit číslo, přidat záznam do CHANGELOG
 // a stejné číslo dát do ?v=… v index.html (kvůli mezipaměti prohlížeče).
 // Číslování: 0.x = beta (před ostrým provozem s Shoptetem). Až bude vše napojené a ověřené, vyjde 1.0.0.
-export const APP_VERSION = '0.41.2';
+export const APP_VERSION = '0.42.0';
 export const APP_CHANNEL = 'beta';       // 'beta' | 'rc' | '' (ostrá verze)
-export const APP_BUILD = '2026-12-14';
+export const APP_BUILD = '2026-12-18';
 export const CHANGELOG = [
+  { v: '0.42.0', d: '2026-12-18', t: ['Důvěryhodné zařízení: heslo a kód se zadávají nejvýš jednou denně (dřív po každých 2 hodinách nečinnosti)', 'Zásoby: jeden seznam ručně vybraných produktů s minimální zásobou — na jak dlouho vystačí a kolik objednat podle prodejů'] },
   { v: '0.41.2', d: '2026-12-14', t: ['Objednávky: vrácen předvyplněný e-mail dodavateli — tlačítko „Napsat e-mail dodavateli“ otevře text a „Otevřít v e-mailu“ ho pošle do eM Clientu'] },
   { v: '0.41.1', d: '2026-12-14', t: ['Objednávky, oprava: ze Shoptetu se berou jen objednávky ve stavu „Potřeba objednat“', 'Po uložení ref. čísla od dodavatele se číslo samo zapíše do poznámky objednávky ve Shoptetu a objednávka se přepne do stavu „Čeká na zboží“'] },
   { v: '0.41.0', d: '2026-12-14', t: ['Objednávky nově od základu: stavy nahoře jako ve Shoptetu (Potřeba objednat → Odesláno dodavateli → Potvrzeno → K vyzvednutí → Na cestě → Doručeno → Hotovo), jeden seznam a detail celé objednávky', 'Objednávky se berou ze Shoptetu ze stavu „Čeká na zboží“', 'Potvrzení od dodavatele s povinným ref. číslem a nákupní cenou za položku, rovnou ukazuje marži', 'Naskladnění doručeného zboží do Shoptetu přímo z objednávky, volitelně i s nákupní cenou', 'Přehled, nástěnka a záložky uvnitř Objednávek zrušeny; zůstala správa dodavatelů'] },
